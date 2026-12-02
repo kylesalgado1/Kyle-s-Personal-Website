@@ -1,0 +1,22 @@
+{
+  "name": "sunset-environment",
+  "private": true,
+  "version": "4.0.0",
+  "description": "Photoreal lavender-sunset neighborhood environment for a Three.js site",
+  "type": "module",
+  "scripts": {
+    "serve": "node web/serve.mjs",
+    "optimize": "node tools/optimize.mjs"
+  },
+  "dependencies": {
+    "three": "^0.187.0"
+  },
+  "devDependencies": {
+    "@gltf-transform/cli": "^4.5.1",
+    "@gltf-transform/core": "^4.5.1",
+    "@gltf-transform/extensions": "^4.5.1",
+    "@gltf-transform/functions": "^4.5.1",
+    "meshoptimizer": "^0.25.0",
+    "sharp": "^0.34.0"
+  }
+}

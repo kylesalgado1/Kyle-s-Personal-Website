@@ -1,0 +1,96 @@
+{
+ "version": 18,
+ "stats": {
+  "dirt": {
+   "mean_lin": [
+    0.3524,
+    0.1981,
+    0.0896
+   ],
+   "lum": 0.2231,
+   "lum_p5_p95": [
+    0.0523,
+    0.3759
+   ],
+   "tile_eighth_std_rel": 0.0096,
+   "detail_boost": {
+    "k": 1.9,
+    "band_std_lin": 0.0526
+   },
+   "seconds": 11.3
+  },
+  "dry_grass": {
+   "mean_lin": [
+    0.3556,
+    0.1973,
+    0.0886
+   ],
+   "lum": 0.2231,
+   "lum_p5_p95": [
+    0.0725,
+    0.3711
+   ],
+   "tile_eighth_std_rel": 0.008,
+   "detail_boost": {
+    "k": 1.35,
+    "band_std_lin": 0.0471
+   },
+   "seconds": 10.3
+  },
+  "asphalt": {
+   "mean_lin": [
+    0.054,
+    0.0531,
+    0.0528
+   ],
+   "lum": 0.0532,
+   "lum_p5_p95": [
+    0.0362,
+    0.0881
+   ],
+   "tile_eighth_std_rel": 0.0107,
+   "detail_boost": {
+    "k": 1.6,
+    "band_std_lin": 0.0095
+   },
+   "seconds": 6.2
+  },
+  "concrete": {
+   "mean_lin": [
+    0.336,
+    0.3258,
+    0.3011
+   ],
+   "lum": 0.3262,
+   "lum_p5_p95": [
+    0.2759,
+    0.3755
+   ],
+   "tile_eighth_std_rel": 0.0162,
+   "seconds": 4.3
+  },
+  "rock": {
+   "mean_lin": [
+    0.2204,
+    0.1947,
+    0.1614
+   ],
+   "lum": 0.1978,
+   "lum_p5_p95": [
+    0.1391,
+    0.2675
+   ],
+   "tile_eighth_std_rel": 0.0384,
+   "seconds": 1.2
+  },
+  "atlas": {
+   "coverage": 0.1322,
+   "opaque_mean_lin": [
+    0.3013,
+    0.1891,
+    0.0954
+   ],
+   "seconds": 2.9
+  }
+ }
+}

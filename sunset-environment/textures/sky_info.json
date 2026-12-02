@@ -1,0 +1,26 @@
+{
+  "elmin_deg": -12.0,
+  "mapping": "sky_dome.png: u = 0.5 + az/pi for |az| <= pi/2, mirrored azimuth az' = sign(az)*(pi-|az|) beyond; v = (el - ELMIN)/(pi/2 - ELMIN), ELMIN = -12 deg, clamped to 0 below; az = 0 is +Y (main view), positive toward +X; image row 0 = zenith. sky_equirect.png: Blender equirect, u = 0.25 + az/(2 pi), v = 0.5 + el/pi.",
+  "horizon_display_srgb": [
+    235,
+    155,
+    170
+  ],
+  "zenith_display_srgb": [
+    139,
+    115,
+    175
+  ],
+  "horizon_texture_srgb": [
+    234,
+    154,
+    170
+  ],
+  "zenith_texture_srgb": [
+    139,
+    115,
+    175
+  ],
+  "pbr_neutral_compensated": false,
+  "display_transform": "Standard"
+}

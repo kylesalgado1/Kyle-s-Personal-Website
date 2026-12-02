@@ -1,0 +1,17 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "sunset-viewer",
+      "runtimeExecutable": "node",
+      "runtimeArgs": ["sunset-environment/web/serve.mjs"],
+      "port": 5178
+    },
+    {
+      "name": "kylemodel-viewer",
+      "runtimeExecutable": "node",
+      "runtimeArgs": ["kylemodel/web/serve.mjs"],
+      "port": 5180
+    }
+  ]
+}

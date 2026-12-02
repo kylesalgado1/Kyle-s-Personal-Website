@@ -1,0 +1,23 @@
+# dependencies
+node_modules/
+
+# large working dumps and generated output
+_ws/
+**/previews/
+**/build/
+**/calibration/
+*.npz
+*.blend
+*.blend1
+*.glb
+*.wasm
+*.pyc
+__pycache__/
+*.log
+
+# personal reference photos (kept private)
+kylemodel/reference/
+
+# OS / editor
+.DS_Store
+.claude/settings.local.json

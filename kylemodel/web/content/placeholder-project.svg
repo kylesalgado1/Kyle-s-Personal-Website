@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="800" viewBox="0 0 1280 800">
+  <defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#f0a6cf"/><stop offset="0.55" stop-color="#b98ad8"/><stop offset="1" stop-color="#6f6bc4"/></linearGradient></defs>
+  <rect width="1280" height="800" fill="url(#g)"/>
+  <g fill="none" stroke="#fff" stroke-opacity=".55" stroke-width="10" stroke-linejoin="round">
+    <rect x="486" y="240" width="307" height="240" rx="23"/>
+    <path d="M512 448 l76 -80 l64 56 l51 -40 l64 64"/>
+  </g>
+  <circle cx="716" cy="304" r="28" fill="#fff" fill-opacity=".55"/>
+  <text x="50%" y="608" text-anchor="middle" font-family="system-ui, -apple-system, sans-serif" font-size="63" font-weight="600" fill="#fff" fill-opacity=".85">Your project image</text>
+</svg>

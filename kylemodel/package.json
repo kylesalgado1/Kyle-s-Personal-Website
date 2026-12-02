@@ -1,0 +1,28 @@
+{
+  "name": "kylemodel",
+  "private": true,
+  "version": "0.1.0",
+  "description": "3D likeness of Kyle (bust, breathing + blinking idle) for the three.js site; viewer shares the sunset environment",
+  "type": "module",
+  "scripts": {
+    "serve": "node web/serve.mjs",
+    "build": "${BLENDER:-/Volumes/Blender/Blender.app/Contents/MacOS/Blender} -b --factory-startup --python-exit-code 1 --python src/build_character.py --",
+    "previews": "${BLENDER:-/Volumes/Blender/Blender.app/Contents/MacOS/Blender} -b kylemodel.blend --python-exit-code 1 --python src/render_previews.py --",
+    "test": "python3 -m unittest test_kylemodel.py",
+    "check:bootstrap": "KM_CLEAN_BOOTSTRAP=1 python3 -m unittest test_kylemodel.CleanBootstrap -v",
+    "calibrate": "${BLENDER_PY:-/Volumes/Blender/Blender.app/Contents/Resources/5.3/python/bin/python3.13} tools/calibrate.py",
+    "optimize": "node tools/optimize.mjs",
+    "placeholder": "${BLENDER:-/Volumes/Blender/Blender.app/Contents/MacOS/Blender} -b --factory-startup --python-exit-code 1 --python tools/make_placeholder.py -- --no-render"
+  },
+  "dependencies": {
+    "three": "^0.187.0"
+  },
+  "devDependencies": {
+    "@gltf-transform/cli": "^4.5.1",
+    "@gltf-transform/core": "^4.5.1",
+    "@gltf-transform/extensions": "^4.5.1",
+    "@gltf-transform/functions": "^4.5.1",
+    "meshoptimizer": "^0.25.0",
+    "sharp": "^0.34.0"
+  }
+}
