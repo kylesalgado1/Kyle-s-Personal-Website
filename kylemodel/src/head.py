@@ -683,6 +683,15 @@ class HeadBuilder:
             c = p0 + f * (p1 - p0)
             ax_ = bas[3] + (top[3] - bas[3]) * f
             az_ = bas[4] + (top[4] - bas[4]) * f
+            # round 13: the front half is smaller under the jaw (RadialHead.neck_recede). Aimed at the old front, the
+            # grazing rays landed up to 65 mm too high, beyond the re-aim's reach: whole rings dropped, the throat
+            # was bridged by 100 mm triangles
+            # (over the front of the throat only, RadialHead.neck_spread: by the direction of the receded point)
+            D_ = float(self.H.neck_recede(np.array(y)))
+            az0 = az_
+            for _ in range(3):
+                az_ = np.where(np.cos(phis) > 0.0, np.maximum(az0 - D_ * self.H.neck_spread(
+                    ax_ * np.sin(phis), az_ * np.cos(phis)), 8.0), az0)
             pts = np.stack([c[0] + ax_ * np.sin(phis), np.full_like(phis, y), c[2] + az_ * np.cos(phis)], -1)
             seg = np.linalg.norm(np.diff(pts, axis=0), axis=1)
             u = np.concatenate([[0.0], np.cumsum(seg / sp[1:])])
@@ -709,6 +718,9 @@ class HeadBuilder:
         # the neck's widening between the hood rim and the tee collar (HeadParams.neck_bulge) is a smooth
         # sideways displacement of the vertices, not part of the radial solid (see RadialHead.neck_bulge_offset)
         V[:, 0] += self.H.neck_bulge_offset(V)
+        # round 13: below the cervical point the throat comes forward again to the tee collar (hidden from the star
+        # in the solid: see HeadParams.neck_front_recede)
+        V[:, 2] += self.H.neck_front_restore(V)
         # chains: exact traced positions (they are on the surface already, up to bisection noise)
         self.V = V
         # orientation check (outward normals)
@@ -1424,6 +1436,11 @@ class HeadBuilder:
         z = X[:, 2]
         yb = X[:, 1] - em[1]                     # + toward the back
         b = em[2] - 0.112 + 0.30 * np.clip(yb - 0.02, -0.05, 0.12)   # head/neck boundary: under the chin -> nape
+        # round 13: the submental plane (y ~-118 mm, now reaching back to the cervical angle at yb ~0.045) is the
+        # mandible's floor and turns with the head; the boundary passed through it (its back half took the neck's
+        # weight and sheared when the head yawed). Lowered 26 mm in front of yb 0.045, back to the old one by 0.085
+        # (the gonion and the neck's sides under the ears keep their weights).
+        b = b - 0.026 * C.smoothstep(0.085, 0.045, yb)
         w_head = C.smoothstep(b - 0.010, b + 0.012, z)
         w_chest = C.smoothstep(em[2] - 0.170, em[2] - 0.205, z)
         w_neck = np.clip(1.0 - w_head - w_chest, 0, 1)

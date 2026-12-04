@@ -346,8 +346,11 @@ class HeadParams:
     # (~27 deg) left a crease along the border under the jaw, seen from the side and below
     jaw_border_k: float = 5.0
     # the face-neck blend under the jaw (mm; rays pointing down and forward from the star centre): 14 mm left the
-    # junction a ~5 mm radius crease from the side and below
-    k_jaw_neck: float = 26.0
+    # junction a ~5 mm radius crease from the side and below while it sat right behind the chin; 26 mm then
+    # filled the whole chin-neck angle with one convex curve (a double chin in profile, user 2026-12-04). With the
+    # neck set back (neck_top, round 13) the junction is the cervical angle ~45 mm behind the menton, where a
+    # tighter, still rounded corner is what the profile photos show
+    k_jaw_neck: float = 12.0
     face_back_z: float = -150.0
     face_top_y: float = 30.0
     face_top_drop: float = 14.0
@@ -361,6 +364,27 @@ class HeadParams:
     neck_top: tuple = (1.0, -125.0, -82.0, 64.0, 55.0)
     neck_base: tuple = (-2.0, -193.0, -100.0, 66.0, 58.0)
     neck_bottom: float = -265.0
+    # Round 13 (2026-12-04, the user's profile photos reference/user-photos/kyle-profile-*-2026-12-04.jpg): the
+    # throat sat right under the ear line (front z -27, 31 mm behind the pogonion), so in profile the chin ran
+    # straight into the neck - a double chin. The right-profile photo (scaled by subnasale-menton) has a level
+    # submental plane at y ~-118 from the menton back to the cervical point at z ~-57, and the throat at z -57..-63
+    # down to y -135; the left one (chin raised) agrees (~50 mm menton -> cervical point). The FRONT half of the
+    # neck's section (in front of its centre) gets a semi-axis smaller by D: (D mm, full below y_hi, 0 above y_hi0
+    # (behind the jaw angle, under the ears); the throat keeps the full D down to y_lo, below which it comes forward
+    # again to the neck's own front at y_lo0 (the tee collar keeps its neck)).
+    # The radial solid recedes by D all the way down: a throat that comes forward below the cervical point is hidden
+    # from the star centre by the receded part above it (rays grazed or left the neck early: rings dropped, 100 mm
+    # triangles bridged the throat). head.py moves the vertices below y_lo forward instead (neck_front_restore, like
+    # neck_bulge_offset), on the star-visible mesh. The ellipses stay: the sides (the photo's outline,
+    # fit_neck_outline), the nape and what hoodie.py fits to common.NECK_* do not move.
+    neck_front_recede: tuple = (32.0, -105.0, -92.0, -135.0, -200.0)
+    # ... over the front of the throat only: the full D within the first cosine of the forward direction (r_z / |r_xz|
+    # from the neck's axis), none beyond the second. Receding the whole front half moved the neck beside the jaw angle,
+    # where the photo camera sees past it onto the inner side of the hair curtain behind Kyle's left ear: those texels
+    # took the photo's skin matte (holes, patched by black cover faces: shards in the side views). The profile (the
+    # midline) keeps the full recession; with these the midline stays the most forward point (the profile's outline:
+    # 0.35..0.80 left the throat ~8 mm further forward at 55-60 deg than the midline), 0.5 mm less at 75 deg, none at 85.
+    neck_front_spread: tuple = (0.15, 0.60)
     # the photo's neck is ~5 mm a side wider than the ellipses where it shows between the hood rim and the tee
     # collar (photo rows 940-965 on Kyle's right, 965-1000 on his left; canonical y ~-138..-172):
     # (extra half-width mm, centre y on the -x side, centre y on the +x side, flat half-length, taper length)
@@ -596,7 +620,37 @@ class RadialHead(Head):
         up = np.clip((fr - 1.0) / 0.6, 0, 1)
         front = np.clip(r[..., 2] / np.maximum(azz, 1.0), 0, 1)
         azz = azz - 10.0 * up * front
+        # round 13: the front half's semi-axis is smaller under the jaw (HeadParams.neck_front_recede). Two half
+        # ellipses with the same x semi-axis meet with a vertical tangent at the sides (r_z = 0): C1, and the
+        # frontal outline (the sides) is unchanged.
+        D = self.neck_recede(p[..., 1]) * self.neck_spread(r[..., 0], r[..., 2])
+        azz = np.where(r[..., 2] > 0.0, np.maximum(azz - D, 8.0), azz)
         return c, r, axx, azz
+
+    def neck_spread(self, rx, rz):
+        """Share (0..1) of the neck front's recession at a point offset (rx, rz) from the neck's axis
+        (HeadParams.neck_front_spread: by the cosine of its direction from straight ahead)."""
+        c0, c1 = self.P.neck_front_spread
+        rx, rz = np.asarray(rx, float), np.asarray(rz, float)
+        return smoothstep_(c0, c1, rz / np.maximum(np.hypot(rx, rz), 1e-6))
+
+    def neck_recede(self, y):
+        """How much smaller the radial solid's neck front semi-axis is at height y (mm; HeadParams.neck_front_recede)."""
+        D, y_hi, y_hi0, y_lo, y_lo0 = self.P.neck_front_recede
+        return D * smoothstep_(y_hi0, y_hi, np.asarray(y, float))
+
+    def neck_front_restore(self, p):
+        """Forward (z) displacement (N,) of mesh vertices on the neck's front half below the throat
+        (HeadParams.neck_front_recede): the solid's front semi-axis there is (front - D); this maps it onto
+        (front - D + E(y)), E rising from 0 at y_lo to D at y_lo0, proportional to the vertex's z offset from the
+        neck's axis (the sides, r_z = 0, stay). Applied by head.py after the radial sampling."""
+        D, y_hi, y_hi0, y_lo, y_lo0 = self.P.neck_front_recede
+        p = np.atleast_2d(np.asarray(p, float))
+        if not D:
+            return np.zeros(len(p))
+        c, r, axx, azz = self._neck_section(p)
+        E = D * self.neck_spread(r[:, 0], r[:, 2]) * (1.0 - smoothstep_(y_lo0, y_lo, p[:, 1]))
+        return np.where(r[:, 2] > 0.0, r[:, 2] * E / np.maximum(azz, 1.0), 0.0)
 
     def neck_bulge_offset(self, p):
         """Sideways (x) displacement (N,) that widens the neck where the photo shows it between the hood

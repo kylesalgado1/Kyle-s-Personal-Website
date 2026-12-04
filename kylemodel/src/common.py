@@ -281,6 +281,8 @@ def cranium(spec_dict=None):
 # Fitted to the photo's neck outline (about 132 mm wide) and a usual side profile (throat
 # ~50 mm behind the corneal plane at the base). head.py builds the neck through them (+-3 mm);
 # hoodie.py wraps the tee collar and hood opening around NECK_BASE.
+# (Round 13 sets the throat ~28 mm further back under the jaw, head_shape.HeadParams.neck_front_recede, without
+# moving these: the hood and tee clear max(nominal, actual neck), and the collar's height keeps its neck.)
 NECK_TOP = {'offset': np.array([0.001, 0.082, -0.125]), 'axes': np.array([0.064, 0.055])}   # under the jaw
 NECK_BASE = {'offset': np.array([-0.002, 0.100, -0.193]), 'axes': np.array([0.066, 0.058])}  # tee neckline
 
