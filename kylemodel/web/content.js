@@ -37,43 +37,33 @@ export default {
 
   // ---------------------------------------------------------------- Portfolio: one { ... } block per project
   portfolio: {
-    intro: 'A few things I have built. Replace this line with a one-sentence summary of your work.',
+    intro: 'TODO: one-sentence summary of my work.',
     projects: [
       {
-        title: 'Project One',
-        subtitle: 'Full-stack web app',                      // short line under the title
-        dates: '2026',
-        description: 'Two or three sentences: what it does, why you built it, and what you are proud of. '
-          + 'Long text can be split with + like this.',
-        highlights: [                                       // bullet points (optional)
-          'Built X with Y, which made Z 3x faster',
-          'Used by N people / won an award / shipped to production',
+        title: 'Wait It Out',
+        subtitle: 'iOS commute planner',
+        dates: 'Aug 2026 – Present',
+        description: 'An iOS app for planning commutes around scheduled activities and my preferred arrival time.',
+        highlights: [
+          'Developed an iOS interface for planning commutes on scheduled activities and the user\'s preferred arrival time',
+          'Designed calendar, map and departure forecast workflows to help users compare travel options and plan when to leave',
+          'Collaborated with backend teammates to integrate TomTom traffic data and smart departure notifications',
         ],
-        tags: ['JavaScript', 'three.js', 'Node.js'],       // shown as chips
-        images: ['content/placeholder-project.svg'],        // first image = cover; click any image to enlarge
-        links: [
-          { label: 'GitHub', url: 'https://github.com/' },
-          { label: 'Live demo', url: '' },                   // url '' hides the button
-        ],
+        tags: ['Claude Code', 'Python', 'Swift', 'SwiftUI'],
+        images: ['content/wait-it-out.webp'],
+        links: [],
       },
       {
-        title: 'Project Two',
-        subtitle: 'Machine learning experiment',
-        dates: '2025',
-        description: 'Describe the problem, your approach and the result.',
-        highlights: [],
-        tags: ['Python', 'PyTorch'],
-        images: ['content/placeholder-project.svg', 'content/placeholder-wide.svg'],
-        links: [{ label: 'GitHub', url: 'https://github.com/' }],
-      },
-      {
-        title: 'Project Three',
-        subtitle: 'Mobile game',
-        dates: '2025',
-        description: 'Another project. Delete this whole block (from { to },) if you do not need it.',
-        highlights: [],
-        tags: ['C#', 'Unity'],
-        images: ['content/placeholder-project.svg'],
+        title: 'Academic AI Advisor',
+        subtitle: 'Degree planning web app',
+        dates: 'May 2026 – Present',
+        description: 'An academic planning application that helps students look up degree requirements, log course completion and organize roadmaps for their track.',
+        highlights: [
+          'Implemented prerequisite validation with dependency tracking to find blocked courses and update eligibility as courses are completed',
+          'Built an interactive course roadmap with visual indicators and what-if planning to explore different major pathways',
+        ],
+        tags: ['Claude Code', 'Python', 'PostgreSQL', 'JavaScript', 'React', 'HTML', 'CSS'],
+        images: ['content/academic-advisor.webp'],
         links: [],
       },
     ],
@@ -84,26 +74,40 @@ export default {
     intro: '',
     jobs: [
       {
-        role: 'Software Engineering Intern',
-        organization: 'Company Name',
-        location: 'City, State',
-        dates: 'Jun 2026 – Aug 2026',
-        logo: 'content/placeholder-logo.svg',
+        role: 'Bowling Associate',
+        organization: 'Round1 Bowling & Arcade',
+        location: 'Roseville, CA',
+        dates: 'Aug 2026 – Present',
+        logo: 'content/round1-logo.png',
         points: [
-          'What you built or improved, with a number if you have one',
-          'Tools / languages you used',
-          'Impact: who used it, what changed',
+          'Manage party hosting and guest services during peak hours, applying cross-training from the Concord location.',
         ],
-        tags: ['Java', 'AWS'],
+        tags: [],
         links: [],
       },
       {
-        role: 'Teaching Assistant',
-        organization: 'University Name, CS Department',
-        location: 'City, State',
-        dates: 'Jan 2026 – Present',
-        logo: 'content/placeholder-logo.svg',
-        points: ['Led weekly lab sections for N students', 'Held office hours for Data Structures'],
+        role: 'Amusement Associate',
+        organization: 'Round1 Bowling & Arcade',
+        location: 'Concord, CA',
+        dates: 'Jul 2026 – Aug 2026',
+        logo: 'content/round1-logo.png',
+        points: [
+          'Managed prize inventory across claw crane machines by vendor and size to maintain fill rates; cross-trained on party bookings and food & beverage service (California RBS certified).',
+        ],
+        tags: [],
+        links: [],
+      },
+      {
+        role: 'Bowling Associate',
+        organization: 'Round1 Bowling & Arcade',
+        location: 'Concord, CA',
+        dates: 'Jul 2025 – Jul 2026',
+        logo: 'content/round1-logo.png',
+        points: [
+          'Diagnosed and resolved pinsetter faults (misaligned pins, elevator jams), restoring lane availability during peak hours.',
+          'Rebuilt a food-order template last revised in 2019, adding party time, location, and add-on fields; adopted for ongoing party bookings.',
+          'Coordinated party bookings from planning through execution, answering location-specific package and promotion questions daily.',
+        ],
         tags: [],
         links: [],
       },
@@ -115,14 +119,15 @@ export default {
     intro: '',
     schools: [
       {
-        school: 'University Name',
+        school: 'California State University, Sacramento',
         degree: 'B.S. in Computer Science',
-        location: 'City, State',
-        dates: 'Aug 2024 – May 2028 (expected)',
+        location: 'Sacramento, CA',
+        dates: 'Aug 2022 – Dec 2028',
         gpa: '',                                            // e.g. 'GPA 3.8 / 4.0' ('' hides it)
-        logo: 'content/placeholder-logo.svg',
-        coursework: ['Data Structures', 'Algorithms', 'Computer Architecture', 'Operating Systems', 'Linear Algebra'],
-        points: ['Dean\'s List (Fall 2025, Spring 2026)', 'Member of the ACM chapter / a club / a hackathon team'],
+        logo: 'content/sac-state-logo.png',
+        coursework: ['Data Structures', 'Computer Software Engineering', 'Computer Architecture', 'Unix Systems', 'Calculus I', 'Calculus II', 'Statistics and Probability', 'Linear Algebra'],
+        points: [],
+
         links: [],
       },
     ],
@@ -130,25 +135,24 @@ export default {
 
   // ---------------------------------------------------------------- Info: about you and how to reach you
   info: {
-    photo: 'content/placeholder-portrait.svg',
-    headline: 'Hi, I\'m Kyle.',
+    photo: 'content/info-photo.jpg',
+    headline: 'Hi! I\'m Kyle Salgado - Computer Science Student',
     about: [                                                // one string per paragraph
-      'A short introduction: what you study, what you like building, and what you are looking for '
-        + '(internships, research, collaborations).',
-      'A second paragraph about your interests outside of code, if you like.',
+      'Computer Science student at California State University, Sacramento, building software that solves real-world problems with AI. Projects emphasize reliable data collection, edge-case handling, and consistent high-quality output. Started with Java and now works in Python, C++, and SQL, using Claude Code to accelerate development. Seeking a software or AI engineering internship.',
+      'My interests are hiking, driving around, playing League of Legends, and learning new languages like Spanish and Mandarin Chinese.',
     ],
     details: [                                              // small label / value rows
-      { label: 'Location', value: 'City, State' },
-      { label: 'Email', value: 'you@example.com', url: 'mailto:you@example.com' },
+      { label: 'Location', value: 'Vallejo, CA' },
+      { label: 'Email', value: 'kyle.salgado1@gmail.com', url: 'mailto:kyle.salgado1@gmail.com' },
       { label: 'Looking for', value: 'Summer 2027 internships' },
     ],
     skills: [                                               // groups of chips
-      { group: 'Languages', items: ['Python', 'JavaScript', 'Java', 'C++'] },
-      { group: 'Tools', items: ['Git', 'Blender', 'three.js', 'Linux'] },
+      { group: 'Languages', items: ['Python', 'Swift', 'JavaScript', 'HTML', 'CSS', 'SQL'] },
+      { group: 'Tools', items: ['Claude Code', 'SwiftUI', 'React', 'PostgreSQL'] },
     ],
     links: [
-      { label: 'GitHub', url: 'https://github.com/' },
-      { label: 'LinkedIn', url: 'https://www.linkedin.com/' },
+      { label: 'GitHub', url: 'https://github.com/kylesalgado1' },
+      { label: 'LinkedIn', url: 'https://www.linkedin.com/in/kyle-salgado-30a700249/' },
       { label: 'Resume (PDF)', url: '' },                   // e.g. 'content/resume.pdf' once you add the file
     ],
   },
