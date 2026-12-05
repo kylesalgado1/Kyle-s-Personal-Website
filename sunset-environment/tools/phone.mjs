@@ -1,7 +1,8 @@
 // The phone build of the environment (2026-12-05, iPhone mode): a lighter copy of sunset-environment.glb for phones.
 //   node tools/phone.mjs [in.glb] [out.glb]          (npm run phone)
 // Defaults: sunset-environment.glb -> sunset-environment.phone.glb. The viewer (kylemodel/web/main.js, PHONE) loads it on
-// phones and falls back to the full file if it is missing. `npm run optimize` runs this after it, so the two stay in step;
+// phones and falls back to the full file if it is missing. `npm run optimize` runs this after it (postoptimize, which gets
+// none of optimize's arguments), so the two stay in step;
 // the phone file records the full file's sha256 in asset.extras.phone_build.
 //
 // Why: the full file is 37 MB to download and ~350 MB of GPU textures with mipmaps; iOS Safari reloads a tab that uses
@@ -25,9 +26,14 @@ import {
 import { MeshoptDecoder, MeshoptEncoder, MeshoptSimplifier } from 'meshoptimizer';
 import sharp from 'sharp';
 import { readFileSync, renameSync, statSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { createHash } from 'node:crypto';
 
 const [input = 'sunset-environment.glb', output = 'sunset-environment.phone.glb'] = process.argv.slice(2);
+if (resolve(output) === resolve(input) || !/\.phone\.glb$/.test(output)) {
+  console.error(`phone build: the output must be a separate *.phone.glb (got ${output}): not written`);
+  process.exit(1);
+}
 
 const KEEP_FAR = 0.45;                                      // share of the far trees' foliage cards kept
 const FAR_FOLIAGE = /^Trees far \d+$/;                      // meshes whose MASK (foliage) primitive is thinned

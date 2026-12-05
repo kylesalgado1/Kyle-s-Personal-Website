@@ -450,8 +450,9 @@ the scene is a still photograph that breathes:
 - **Covered screen.** While a section's sheet covers the screen (portrait), nothing is drawn: the canvas keeps its last
   frame behind the glass.
 - **Lost graphics context.** iOS drops the WebGL context of a page left in the background. After the reveal the page
-  then stops drawing and reloads when it is shown again (the URL hash restores the open section). At most once a minute
-  (sessionStorage): a second loss soon after keeps the last frame, the menu and sections still working, instead of a loop.
+  then stops drawing and reloads when it is shown again (the URL hash restores the open section). The immediate reload
+  happens at most once a minute (sessionStorage): a second loss soon after keeps the last frame, the menu and sections
+  still working, until the user leaves and comes back to the tab, instead of a loop.
   This applies on desktop too (before, a desktop that lost its context after the reveal kept a frozen frame for good).
 - **Interface.** Edge to edge (`viewport-fit=cover`) with safe-area insets, "Tap to explore", 44 px close button and
   larger tabs and links on touch screens, a compact menu on landscape phones (touch screens only: a short desktop window

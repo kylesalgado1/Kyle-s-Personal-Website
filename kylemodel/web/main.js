@@ -630,8 +630,9 @@ renderer.domElement.addEventListener('webglcontextlost', () => {
 // (phone round, 2026-12-05) after the reveal, a lost context (iOS drops it for a page left in the background, or under memory
 // pressure) cannot be rebuilt in place: the light probes, the shadow atlases and the strand hair's buffers live only on the
 // GPU. The page stops drawing and reloads once it is visible again (the URL hash brings back the open section; the files
-// come from the cache), or at once when the context comes back while it is shown. At most once a minute: a device that
-// loses it again right after that reload keeps the last frame (the menu and the sections still work) instead of a loop.
+// come from the cache), or at once when the context comes back while it is shown. The at-once reload happens at most once
+// a minute: a device that loses the context again right after it keeps the last frame (the menu and the sections still
+// work) instead of looping, and reloads only when the user comes back to the tab.
 let contextLost = false;
 const CONTEXT_RELOAD_KEY = 'kyle-context-reload';
 function contextLostLive() {
@@ -640,14 +641,14 @@ function contextLostLive() {
   renderer.setAnimationLoop(null);
   let last = 0;
   try { last = Number(sessionStorage.getItem(CONTEXT_RELOAD_KEY)) || 0; } catch { /* storage off: no reload loop guard */ }
-  if (Date.now() - last < 60_000) { console.warn('graphics context lost again soon after a reload: keeping the last frame'); return; }
   const reloadWhenShown = () => {
     if (document.hidden) return;
     try { sessionStorage.setItem(CONTEXT_RELOAD_KEY, String(Date.now())); } catch { /* reload anyway */ }
     location.reload();
   };
-  addEventListener('visibilitychange', reloadWhenShown);
+  addEventListener('visibilitychange', reloadWhenShown);      // the user coming back to the tab: never a loop
   addEventListener('pageshow', reloadWhenShown);
+  if (Date.now() - last < 60_000) { console.warn('graphics context lost again soon after a reload: keeping the last frame'); return; }
   renderer.domElement.addEventListener('webglcontextrestored', reloadWhenShown);
   if (!document.hidden) setTimeout(reloadWhenShown, 1500);
 }
