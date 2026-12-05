@@ -1,0 +1,127 @@
+{
+ "version": 1,
+ "made": "2026-12-04 18:17",
+ "source": "turntable/build/webhair (groom.py on the unrefined kylemodel.blend head; turntable/build/webhair/src/export_web_strands.py)",
+ "frame": "glTF model frame of kylemodel.glb: Y up, metres; Blender (x, y, z) -> (x, z, -y)",
+ "strands": 32768,
+ "points_per_strand": 12,
+ "points": 393216,
+ "groom_strands": 86916,
+ "layout": [
+  {
+   "name": "pos",
+   "type": "uint16",
+   "per": "point",
+   "comps": 3
+  },
+  {
+   "name": "ao",
+   "type": "uint8",
+   "per": "point",
+   "comps": 1
+  },
+  {
+   "name": "wneck",
+   "type": "uint8",
+   "per": "point",
+   "comps": 1
+  },
+  {
+   "name": "tone",
+   "type": "uint8",
+   "per": "strand",
+   "comps": 1
+  },
+  {
+   "name": "width",
+   "type": "uint8",
+   "per": "strand",
+   "comps": 1
+  }
+ ],
+ "bbox": [
+  [
+   -0.11478351632356644,
+   1.52977539768219,
+   -0.11529936796973189
+  ],
+  [
+   0.12501628311629204,
+   1.7792456028535364,
+   0.10756340453624726
+  ]
+ ],
+ "quant_err_m": 1.9033323339634478e-06,
+ "ao": "sqrt(visibility) x 255; cosine hemisphere around the hair normal (radial from head_centre, perpendicular to the strand); full-groom density + opaque head/hood/tee",
+ "tone_range": [
+  0.4,
+  1.7
+ ],
+ "width_scale": 32,
+ "radius_m": [
+  6.2e-05,
+  2.2e-05
+ ],
+ "radius_pow": 1.5,
+ "head_centre": [
+  0.004816431325978537,
+  1.6550421402252915,
+  -0.0049433505791201815
+ ],
+ "phone_prefix": 12288,
+ "bones_rest": {
+  "neck": [
+   0.006096,
+   1.464699,
+   -0.012006
+  ],
+  "head": [
+   0.008096,
+   1.595699,
+   0.002994
+  ],
+  "jaw": [
+   0.008096,
+   1.607699,
+   0.017994
+  ],
+  "eye.L": [
+   0.03958,
+   1.657666,
+   0.075003
+  ],
+  "eye.R": [
+   -0.023029,
+   1.658478,
+   0.075006
+  ]
+ },
+ "priority": {
+  "rule": "any point y<-0.035 and z<1.76 (Blender)",
+  "factor": 2.5
+ },
+ "lengths_cm": [
+  4.4,
+  10.0,
+  16.1
+ ],
+ "bytes": 3211264,
+ "volume": {
+  "file": "strands_vol.bin",
+  "dims": [
+   68,
+   71,
+   64
+  ],
+  "lo": [
+   -0.13078351632356644,
+   1.51377539768219,
+   -0.1312993679697319
+  ],
+  "voxel": 0.004,
+  "format": "RG8, x fastest: R = log1p(sigma/s0)/log1p(smax/s0) x 255 (extinction 1/m of the full groom), G = 255 inside the head / near the hood and tee",
+  "sigma0": 50.0,
+  "sigma_max": 4000.0,
+  "bytes": 617984
+ }
+}

@@ -31,6 +31,9 @@
 //   ?noui           (2026-12-02) no portfolio UI (portfolio_ui.js: the title, the 3D menu, the sections from content.js);
 //                   never under ?capture or ?inspect. #menu, #portfolio, #experience, #education, #info open that view
 //                   once loaded. ?noglance: Kyle does not glance at the hovered menu entry
+//   ?nostrandhair   (web port 2026-12-04) today's hair exactly (no strand_hair.js, no hybrid cut); never under ?capture unless ?strandhair; ?strandphone / ?strandfull: the 12k phone prefix / all strands
+//   ?strandhairdelay=<ms>  (web port 2026-12-04, test) the strands arrive that much later; ?strandhairfail: their download fails (today's hair stays)
+//   ?noshadows      (web port 2026-12-04) no sky shadows on Kyle (kyle_shadows.js not even loaded); never under ?capture unless ?shadows; ?shadows=high|low|off: tier (default low on phones, else high)
 //
 // Loading (live): Kyle shows as soon as kylemodel.glb is in, lit by the environment's sky snapshot (as ?noenv)
 // on the ?noenv backdrop; when the environment GLB arrives, it warms up while Kyle's idle goes on (shaders compile
@@ -99,6 +102,86 @@ const SEED = params.has('seed') ? Number(params.get('seed')) : undefined;
 const BREEZE_GAIN = (CAPTURE !== null || params.has('nobreeze')) ? 0 : numParam('breeze', 1, 0, 3);
 // (round 12) Hair strands (hair_strands.js): the lower and back hair re-rendered as fine strands, live only by default.
 const STRANDS_ON = !params.has('nostrands') && (CAPTURE === null || params.has('strands'));
+// ---- shadows (web port 2026-12-04) ----
+// Sky shadows on Kyle (kyle_shadows.js): occlusion of his indirect light, rest-normalised (the face as built), live only.
+const SHADOWS_ON = !params.has('noshadows') && (CAPTURE === null || params.has('shadows'));
+const SHADOWS_TIER = ['high', 'low', 'off'].includes(params.get('shadows')) ? params.get('shadows') : null;
+let shadows = null;
+const shadowCasters = new Map();     // extra casters (the strand hair): object -> { makeDepthMaterial, visible }
+/** Another shadow caster (idempotent; either order with the shadows' set-up). */
+function addShadowCaster(object, opts) {
+  shadowCasters.set(object, opts);
+  try { shadows?.addCaster(object, opts); } catch (err) { console.warn(`Kyle viewer: shadow caster not added (${errMsg(err)})`); }
+}
+async function setupShadows() {
+  try {
+    const { KyleShadows, shadowTier } = await import('./kyle_shadows.js');
+    const tier = shadowTier(renderer, SHADOWS_TIER);
+    if (tier === 'off') return;
+    shadows = new KyleShadows({
+      character, renderer, tier,
+      photo: { camPos: photo.camPos, quat: baseQuat, vfov: photo.vfov, aspect: photo.width / photo.height },
+    }).install();
+    for (const [object, opts] of shadowCasters) shadows.addCaster(object, opts);
+    if (strands?.hb) shadows.setHairCut(strands.hb);           // the hybrid hair: the GLB's hair casts where it is still drawn
+  } catch (err) { console.warn(`Kyle viewer: shadows off (${errMsg(err)})`); shadows = null; }
+}
+// ---- end shadows ----
+// ---- hair (web port 2026-12-04) ----
+// The hybrid hair (strand_hair.js + hair_strands.js HYBRID): today's photo hair at the front, the turntable's strands at the
+// sides and the back. Live only: ?nostrandhair (or ?capture without ?strandhair) leaves today's hair and shaders exactly.
+// The strands download in parallel with the GLB (not part of the loading screen); today's hair shows until they are in
+// and installed (after the environment's swap), then the cut ramps in over STRAND_HAIR_RAMP s (instantly while the loading
+// screen covers). A failed download leaves today's hair. Phones (coarse pointer or a small screen) and weak GPUs draw the 12k prefix.
+const STRAND_HAIR_ON = !params.has('nostrandhair') && (CAPTURE === null || params.has('strandhair'));
+const STRAND_HAIR_PHONE = params.has('strandphone') || (!params.has('strandfull') && typeof matchMedia === 'function'
+  && (matchMedia('(pointer: coarse)').matches || Math.min(screen?.width || 9999, screen?.height || 9999) < 600));
+const STRAND_HAIR_RAMP = 0.8;
+const STRAND_HAIR_DELAY = numParam('strandhairdelay', 0, 0, 120000);     // (tests: a late or failed download)
+const strandHairFetch = STRAND_HAIR_ON
+  ? import('./strand_hair.js').then((m) => m.StrandHair.fetch(params.has('strandhairfail') ? { url: './strands-missing/' } : {})
+    .then(async (data) => { if (STRAND_HAIR_DELAY) await delay(STRAND_HAIR_DELAY); return { m, data }; })) : null;
+strandHairFetch?.catch(() => {});      // (reported where it is used)
+let strandHair = null, strandHairState = STRAND_HAIR_ON ? 'loading' : 'off', strandHairReady = null;
+const strandHairMix = { s: 0, target: 0 };
+/** Build the strands once downloaded; install them once the environment's swap is over (KyleCharacter.prepare would touch
+ *  their material); the shadow pass gets them as a caster. Resolves when installed (or failed: today's hair stays). */
+async function setupStrandHair() {
+  try {
+    const { m, data } = await strandHairFetch;
+    const S = m.StrandHair.fromData(charGltf, data, { character, hybrid: strands.hb, breeze });
+    // a weak GPU (fewer than 4 MSAA samples or small textures: older phones / integrated parts) draws the prefix too
+    const caps = renderer.capabilities;
+    if (STRAND_HAIR_PHONE || (!params.has('strandfull') && (caps.maxSamples < 4 || caps.maxTextureSize < 8192))) S.setCount(data.hdr.phone_prefix || S.N);
+    // after the shadows' set-up (it lists the root's meshes as the GLB's: __kyle.character is set right after it)
+    while (!window.__kyle.character || load.env === 'loading' || load.env === 'ready' || load.swap?.busy || load.warm) await delay(50);
+    S.install();
+    S.mesh.userData.kmDrawKey = DRAW_BASE.character + 9.5e5;     // after the character's own meshes, before the scenery
+    S.material.userData.kmDrawKey = DRAW_BASE.character + 9.5e5;
+    try { await Promise.all([S.mesh, S.hull].map((o) => renderer.compileAsync(o, camera, scene))); } catch { /* compiled at its first draw */ }
+    addShadowCaster(S.caster, { makeDepthMaterial: () => S.makeDepthMaterial(), visible: () => S.enabled && strandHairMix.s > 0 });
+    strandHair = S;
+    strandHairState = 'on';
+    strandHairMix.target = 1;
+    if (CAPTURE !== null || LOADER?.covering || !window.__kyle.ready) strandHairMix.s = 1;    // nobody sees the swap
+    stepStrandHair(0);
+  } catch (err) {
+    console.warn(`Kyle viewer: strand hair off, today's hair stays (${errMsg(err)})`);
+    strandHairState = 'failed';
+    strandHairMix.s = strandHairMix.target = 0;
+    if (strands) strands.hybrid = 0;
+  }
+}
+/** Each frame: the hybrid's mix toward its target (the shell's cut and the strands together). */
+function stepStrandHair(dt) {
+  if (!strands?.hb) return;
+  const m = strandHairMix;
+  if (m.s !== m.target) m.s = m.target > m.s ? Math.min(m.target, m.s + dt / STRAND_HAIR_RAMP) : Math.max(m.target, m.s - dt / STRAND_HAIR_RAMP);
+  const e = m.s * m.s * (3 - 2 * m.s);
+  strands.hybrid = e;
+  if (strandHair) strandHair.enabled = e > 0;
+}
+// ---- end hair ----
 // (2026-12-04) Environment realism (env_real.js + environment.js change 9): the scenery's materials graded and broken up
 // toward the reference photo, and the photo's portrait-mode background defocus. The sky and Kyle are untouched. Live only:
 // ?noreal turns both off, ?nodof only the defocus; never under ?capture unless ?real (the calibration stills, bit for bit).
@@ -760,6 +843,7 @@ let opaqueCanvas = null;
 
 /** Draw the scene the viewer's way (the lens when there is one, else straight to the canvas, made opaque). */
 function drawScene(cam = camera) {
+  strands?.setView?.(cam);           // ---- hair (web port 2026-12-04): the hybrid's view takeover for this camera ----
   if (env) env.render(scene, cam);
   else { renderer.setRenderTarget(null); renderer.render(scene, cam); }
   if (!ALPHA && !env?.lens) (opaqueCanvas ??= makeOpaquePass())();
@@ -856,10 +940,23 @@ async function start() {
   // the breeze reads the hair's and the cords' rest positions from the bones: before the idle's first update
   if (BREEZE_GAIN > 0 && !charResult.fallback) breeze = new Breeze(charGltf, { strength: BREEZE_GAIN, seed: SEED ?? 0 }).install();
   // the strands read the hair shell's rest transform the same way (bones at rest)
-  if (STRANDS_ON && !charResult.fallback) strands = new HairStrands(charGltf, {
-    photoCam: { camPos: photo.camPos, quat: baseQuat, vfov: photo.vfov, aspect: photo.width / photo.height },
-    lock: !params.has('nolock'),
-  }).install();
+  // ---- hair (web port 2026-12-04): the shell's patch also carries the hybrid's cut (STRAND_HAIR_ON; ?nostrands then only
+  // turns the round-12 pattern and the N1 lock off) ----
+  if ((STRANDS_ON || STRAND_HAIR_ON) && !charResult.fallback) {
+    strands = new HairStrands(charGltf, {
+      photoCam: { camPos: photo.camPos, quat: baseQuat, vfov: photo.vfov, aspect: photo.width / photo.height },
+      lock: !params.has('nolock'), hybrid: STRAND_HAIR_ON,
+    }).install();
+    strands.enabled = STRANDS_ON;
+  }
+  if (STRAND_HAIR_ON && strands?.hb) strandHairReady = setupStrandHair();
+  else if (STRAND_HAIR_ON) strandHairState = 'failed';
+  // ---- end hair ----
+  // ---- shadows (web port 2026-12-04) ----
+  // after the materials' other patches, before the first frame and the environment's warm-up (both then compile the
+  // patched programs; the depth atlases' programs compile here, under the loading screen)
+  if (SHADOWS_ON && !charResult.fallback) await setupShadows();
+  // ---- end shadows ----
   Object.assign(window.__kyle, { character, gltf: charGltf, model: charResult.url, photo });
   updateLensSubject();
 
@@ -880,6 +977,7 @@ async function start() {
   if (UI_ON) setupUI();
   if (CAPTURE !== null) {                                      // a still frame: no animation loop
     if (skyTintSetup) await skyTintSetup;                      // ?skytint: the sky and the lights in that colour first
+    if (strandHairReady) await strandHairReady;                // ---- hair (web port 2026-12-04): ?strandhair ----
     await capture(CAPTURE);
     return;
   }
@@ -900,6 +998,8 @@ async function start() {
       if (UI_ON) applyShift(dt);
     }
     strands?.update(dt, camera);                               // (round 12b) the left-ear lock's switch
+    stepStrandHair(dt);                                        // ---- hair (web port 2026-12-04): the hybrid's mix ----
+    shadows?.update();                                         // ---- shadows (web port 2026-12-04): the pose's maps if it moved ----
     renderFrame();
     if (!kyleDrawn) { kyleDrawn = true; LOADER?.kyle(); }      // the loading screen: Kyle is on screen (under it)
     if (load.env === 'ready' && !load.swap) {
@@ -947,7 +1047,17 @@ window.__kyle = {
   capture: (name) => capture(name),
   get breeze() { return breeze; },          // (round 11) breeze.js: strength, freeze(), unfreeze(), getState()
   get strands() { return strands; },        // (round 12) hair_strands.js: enabled, debug, P (STRANDS) + retune()
+  // ---- hair (web port 2026-12-04) ----
+  get strandHair() { return strandHair; },  // strand_hair.js: enabled, debug, P (STRAND_HAIR), setCount(n), makeDepthMaterial()
+  get strandHairState() { return { state: strandHairState, mix: strandHairMix.s, phone: !!strandHair && strandHair.count < strandHair.N, count: strandHair?.count ?? null }; },
+  strandHairReady: () => strandHairReady,
+  setStrandHairMix: (v) => { strandHairMix.s = strandHairMix.target = Math.min(1, Math.max(0, +v || 0)); stepStrandHair(0); },   // harnesses
+  // ---- end hair ----
   get real() { return envReal; },           // (2026-12-04) env_real.js: P (params), sync(), set(on); the defocus: env.lens.setDof
+  // ---- shadows (web port 2026-12-04) ----
+  get shadows() { return shadows; },        // kyle_shadows.js: update(force), strength, absolute, enabled, debug, P + retune(), stats
+  addShadowCaster: (object, opts) => addShadowCaster(object, opts),   // { makeDepthMaterial, visible }
+  // ---- end shadows ----
   get ui() { return ui; },                  // (2026-12-02) portfolio_ui.js: state, go('title' | 'menu' | 'portfolio' | ...)
   get shift() { return { ...shift, share: shiftShare(camera.aspect) }; },   // the menu's camera shift
   // harnesses: draw with any camera through the viewer's pipeline (lens, or the opaque canvas: see makeOpaquePass)

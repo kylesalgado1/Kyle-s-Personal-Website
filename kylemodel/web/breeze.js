@@ -30,6 +30,9 @@
 // the visible hair moves 1.0 px median / 3.2 px p90 in a median gust, 1.7 / 4.7 px in a full one (sides up to ~6-8 px);
 // cords 2.7 mm median, ~9 mm max at the aglet (build/verify/r11/tools/breeze_check.mjs stats(), flow.py).
 // Tune the look in BREEZE below.
+// (2026-12-04, web port) The strand hair (strand_hair.js) takes the same displacement: Breeze.hairShader() gives the GLSL
+// (kmBreeze(rest position) -> model-space metres) and this breeze's live uniforms, so a strand point and the shell over it
+// move as one.
 import * as THREE from 'three';
 import { Follower } from './character.js';
 
@@ -231,6 +234,12 @@ export class Breeze {
     };
     m.customProgramCacheKey = () => `${prevKey.call(m)}|km-breeze-${kind}`;
     m.needsUpdate = true;
+  }
+
+  /** (web port) The hair's displacement for other hair geometry (strand_hair.js): { glsl, uniforms } (the same uniform
+   *  objects: they follow update() / freeze()); glsl declares kmDeq, which such geometry may leave unused. */
+  hairShader() {
+    return { glsl: GLSL_HAIR, uniforms: { ...this.u, kmDeq: { value: new THREE.Vector4(0, 0, 0, 1) } } };
   }
 
   freeze() { this.frozen = true; this.u.kmBreezeOn.value = 0; }

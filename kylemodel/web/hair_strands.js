@@ -56,7 +56,83 @@
 //   lock's switch);  hs.lockAuto = false, hs.lockS = -1 (by the angle alone) | 0..1 (set): stills
 // main.js: on in the live view; ?nostrands off; ?nolock keeps the N1 lock as built; under ?capture only with ?strands
 // (the calibration stills stay bit for bit).
+//
+// (2026-12-04, web port) The hybrid hair (HYBRID below, with strand_hair.js): at the front the photo's hair (this
+// shell, the cards, the cap) stays exactly as it is; at the sides and the back the real strands (strand_hair.js) take
+// over. The cut is one model-space weight W(rest position) (GLSL_HB_W, shared verbatim with the strands): the azimuth
+// about the head's vertical axis, 0 in front, ramping to 1 just in front of the ears. The shell is kept where W is below
+// a per-lock-group level (HYBRID.shell: ragged, strand-like ends, alpha-tested through its own alpha-to-coverage), the
+// cards and the cap where W is below HYBRID.cards / HYBRID.cap; each strand point where W is above the strand's own random
+// level (HYBRID.strand, below the shell's range: the strands reach in under the shell's edge, so the seam has no hole).
+// The weight is scaled by a mix (0 = today's hair, 1 = the hybrid; main.js ramps it in when the strands arrive).
+// new HairStrands(gltf, { ..., hybrid: true }) installs the cut (its own program key); without it the shaders are exactly
+// today's. hs.hybrid = 0..1 (the mix); hs.debug = 5 (the weight: red W, green kept).
 import * as THREE from 'three';
+
+// (2026-12-04, web port) the hybrid hair's cut (see the header)
+export const HYBRID = {
+  centre: [0.006, 1.668, -0.004],   // the azimuth's vertical axis (rest model space, m; the head's centre as STRANDS.head)
+  az: [62, 64],                     // the sides: deg from the front where W = 0.5, Kyle's right (x < 0), his left (x > 0)
+  width: 9,                         // deg: W ramps 0 -> 1 over az +- width
+  // the top (rest y from top[0], fully from top[1], m): front / back by z instead (strands behind z = top[2] (rel. to the
+  // centre) +- top[3]): the top's rim against the sky in the photo (its outline over the head, ~1 cm in front of the
+  // vertex) stays the photo's; azimuth is singular on the axis
+  top: [1.705, 1.735, -0.025, 0.012],
+  // the ears (mirrored in x; STRANDS.ear x inflate): the shell lying over them carries the photo's ears: kept. (A tighter
+  // ellipsoid, c z +9 mm, radii 24/34/22 mm x0.95, shrank the shell tab above the ears at +-18 deg yaw but changed the rest
+  // photo's ears more: earR mean 1.9 -> 5.1. Not taken.)
+  ear: { c: [0.088, 1.632, -0.003], r: [0.026, 0.036, 0.032], inflate: 1.2 },
+  shell: [0.40, 0.95],              // the shell is kept where W < its lock group's level in this range
+  rag: [0.0025, 0.030, 0.0008, 0.012],   // the lock groups of the shell's edge (width across, length along the hair; m), finer ones
+  cards: 0.55, cap: 0.60,           // the cards and the cap are kept where W is below these
+  strand: [0.03, 0.38],             // a strand point is kept where W is above the strand's own level in this range
+  // the view takeover: beyond the live view's angles (theta, the angle between the view and the photo's view in the head's
+  // frame; the live view stays below ~live deg: head turns +-18 deg, sway, the look target) the strands take over the front
+  // too (the shell's front is a sheet, seen from the side a flat flap), fully from view[1] deg (?inspect, orbit stills)
+  view: [28, 40],
+  // the head texture's painted hair (the photo's fringe strokes on the forehead, the smudges at the temples beside the eyes):
+  // under the view takeover only (the shell covers them in every live view), a texel darker than the brightest of its
+  // ring neighbours (radius ring[0], ring[1] in UV) is lifted toward it inside these zones (rest model space, mirrored in x)
+  skin: {
+    temple: { c: [0.066, 1.672, 0.058], r: [0.022, 0.034, 0.030] },
+    foreheadY: [1.684, 1.694], foreheadZ: [0.030, 0.050],
+    brow: { c: [0.032, 1.686, 0.086], r: [0.032, 0.010, 0.022] },   // kept (the eyebrows are dark too)
+    ring: [0.012, 0.024], ratio: [0.92, 0.72],                     // lifted fully below ratio[1] x the ring's brightest
+  },
+};
+// the weight (rest model space); kmHyC.w is the mix
+export const GLSL_HB_W = /* glsl */`
+uniform vec4 kmHyC;      // xyz: the axis' point, w: the mix (0 today's hair, 1 the hybrid)
+uniform vec4 kmHyAz;     // x: Kyle's right az (deg), y: his left, z: the ramp's half width (deg), w: the view takeover (0..1)
+uniform vec4 kmHbTop;    // y from, y full (m), the front / back plane's z (rel.), its ramp's half width (m)
+uniform vec4 kmHbEarC;   // the ear (mirrored), w: inflate
+uniform vec4 kmHbEarR;
+float kmHbW( vec3 r ) {
+  vec3 d = r - kmHyC.xyz;
+  float az = degrees( atan( abs( d.x ), d.z ) );
+  float a0 = mix( kmHyAz.x, kmHyAz.y, smoothstep( -0.01, 0.01, d.x ) );
+  float side = smoothstep( a0 - kmHyAz.z, a0 + kmHyAz.z, az );
+  float back = 1.0 - smoothstep( kmHbTop.z - kmHbTop.w, kmHbTop.z + kmHbTop.w, d.z );
+  float w = mix( side, back, smoothstep( kmHbTop.x, kmHbTop.y, r.y ) );
+  float ear = length( ( vec3( abs( r.x ), r.yz ) - kmHbEarC.xyz ) / ( kmHbEarR.xyz * kmHbEarC.w ) );
+  w *= smoothstep( 0.85, 1.0, ear );
+  return max( w, kmHyAz.w ) * kmHyC.w;
+}
+`;
+/** The hybrid's shared uniforms (one set: the shell, cards, cap and the strands read the same objects). kmHbC / kmHbAz: the
+ *  same two objects under the names kyle_shadows.js setHairCut(hb) reads; the shaders use kmHyC / kmHyAz, because that
+ *  module's patch of the hair materials assigns its own (per-update, quantised) copies under kmHbC / kmHbAz, which would
+ *  otherwise replace these in the shell's program (the cut then lagged the mix and the takeover by a shadow update). */
+export function hybridUniforms(P = HYBRID) {
+  const C = { value: new THREE.Vector4(...P.centre, 0) }, Az = { value: new THREE.Vector4(P.az[0], P.az[1], P.width, 0) };
+  return {
+    kmHyC: C, kmHyAz: Az, kmHbC: C, kmHbAz: Az,
+    kmHbTop: { value: new THREE.Vector4(...P.top) },
+    kmHbEarC: { value: new THREE.Vector4(...P.ear.c, P.ear.inflate) }, kmHbEarR: { value: new THREE.Vector4(...P.ear.r, 0) },
+    kmHbCut: { value: new THREE.Vector4(P.shell[0], P.shell[1], P.cards, P.cap) },
+    kmHbRag: { value: new THREE.Vector4(...P.rag) },
+  };
+}
 
 export const STRANDS = {
   // the zone (rest model space, m): y fades in below zone.y[1] .. zone.y[0]; z fades out from zone.z[0] to zone.z[1]
@@ -273,6 +349,68 @@ if ( kmHsOn > 0.5 ) {
 #endif
 `;
 // before <opaque_fragment>: the sheen (Kajiya-Kay along the strands, light from the sky above)
+// (web port, the hybrid) after GLSL_F_MAP: the shell is kept where W is below its lock group's level (ragged, strand-like
+// ends; antialiased over a pixel through the shell's own alpha-to-coverage)
+const GLSL_F_HB = /* glsl */`
+if ( kmHyC.w > 0.0 ) {
+  float kmHbw = kmHbW( vKmHsRest );
+  vec2 kmHbS = kmHsSpace( vKmHsRest );
+  // two octaves of lock groups; the finer one fades out below ~2 px across (no pixel noise on the edge)
+  float kmHbFa = max( fwidth( kmHbS.x ), 1e-7 );
+  float kmHbG = 0.75 * kmHsNoise( vec2( kmHbS.x / kmHbRag.x, kmHbS.y / kmHbRag.y ) + vec2( 13.0, 71.0 ) )
+              + 0.25 * mix( 0.5, kmHsNoise( vec2( kmHbS.x / kmHbRag.z, kmHbS.y / kmHbRag.w ) + vec2( 3.0, 29.0 ) ), smoothstep( 1.5, 3.0, kmHbRag.z / kmHbFa ) );
+  float kmHbE = kmHbw - mix( kmHbCut.x, kmHbCut.y, kmHbG );
+  float kmHbFw = max( fwidth( kmHbE ), 1e-4 );
+  float kmHbKeep = kmHbw > 0.0 ? 1.0 - smoothstep( -kmHbFw, kmHbFw, kmHbE ) : 1.0;
+  diffuseColor.a *= kmHbKeep;
+  if ( kmHsDebug > 4.5 && kmHsDebug < 5.5 ) diffuseColor.rgb = vec3( kmHbw, kmHbKeep, 0.0 ) * 0.05;
+}
+`;
+// (web port, the hybrid) the cards and the cap: kept where W is below a level (kmHbLevel)
+const GLSL_HB_CUT_V = /* glsl */`
+uniform vec4 kmHbDeq;
+varying vec3 vKmHbRest;
+`;
+const GLSL_HB_CUT_F = /* glsl */`
+varying vec3 vKmHbRest;
+uniform float kmHbLevel;
+`;
+// (web port, the hybrid) the skin under the takeover: the painted hair lifted toward the skin around it (HYBRID.skin)
+const GLSL_HB_SKIN_F = /* glsl */`
+uniform vec4 kmHySkT;      // temple ellipsoid centre (mirrored x), w: forehead y from
+uniform vec4 kmHySkTR;     // its radii, w: forehead y full
+uniform vec4 kmHySkB;      // brow ellipsoid centre, w: forehead z from
+uniform vec4 kmHySkBR;     // its radii, w: forehead z full
+uniform vec4 kmHySkP;      // ring radii (UV), ratio full, ratio none
+`;
+const GLSL_HB_SKIN = /* glsl */`
+#ifdef USE_MAP
+{
+  float kmT = kmHyAz.w * kmHyC.w;
+  if ( kmT > 0.0 ) {
+    vec3 kq = vec3( abs( vKmHbRest.x ), vKmHbRest.yz );
+    float kzt = 1.0 - smoothstep( 0.8, 1.0, length( ( kq - kmHySkT.xyz ) / kmHySkTR.xyz ) );
+    float kzf = smoothstep( kmHySkT.w, kmHySkTR.w, kq.y ) * smoothstep( kmHySkB.w, kmHySkBR.w, kq.z );
+    float kbr = 1.0 - smoothstep( 0.8, 1.0, length( ( kq - kmHySkB.xyz ) / kmHySkBR.xyz ) );
+    float kz = max( kzt, kzf ) * ( 1.0 - kbr ) * kmT;
+    if ( kz > 0.0 ) {
+      vec3 klw = vec3( 0.2126, 0.7152, 0.0722 );
+      vec3 kbest = sampledDiffuseColor.rgb; float kLb = dot( kbest, klw );
+      for ( int i = 0; i < 16; i ++ ) {
+        float kang = float( i ) * 0.3926991 + ( i >= 8 ? 0.19634954 : 0.0 );
+        vec2 ko = vec2( cos( kang ), sin( kang ) ) * ( i >= 8 ? kmHySkP.y : kmHySkP.x );
+        vec3 kc = texture2D( map, vMapUv + ko ).rgb; float kL = dot( kc, klw );
+        if ( kL > kLb ) { kbest = kc; kLb = kL; }
+      }
+      float kr = dot( sampledDiffuseColor.rgb, klw ) / max( kLb, 1e-4 );
+      float ka = kz * ( 1.0 - smoothstep( kmHySkP.w, kmHySkP.z, kr ) );
+      diffuseColor.rgb = mix( diffuseColor.rgb, diffuseColor.rgb / max( sampledDiffuseColor.rgb, vec3( 1e-4 ) ) * kbest, ka );
+    }
+  }
+}
+#endif
+`;
+
 const GLSL_F_SHEEN = /* glsl */`
 #ifdef USE_MAP
 if ( kmHsOn > 0.5 && kmHsWz > 0.002 && kmHsDebug < 0.5 ) {
@@ -294,9 +432,12 @@ export class HairStrands {
   /** @param {{scene: THREE.Object3D}|THREE.Object3D} gltf  the character (bones at rest) */
   /** @param {{camPos: THREE.Vector3, quat: THREE.Quaternion, vfov: number, aspect: number}|null} photoCam  the photo's
    *  camera in world space (vfov in radians), for the build's band; null: no band */
-  constructor(gltf, { params = STRANDS, photoCam = null, lock = true } = {}) {
+  constructor(gltf, { params = STRANDS, photoCam = null, lock = true, hybrid = false } = {}) {
     this.root = gltf.scene || gltf;
     this.P = params;
+    // (web port) the hybrid's cut: its uniforms (shared with strand_hair.js) and the cards / cap it also cuts
+    this.hb = hybrid ? hybridUniforms(HYBRID) : null;
+    this.hbMeshes = [];
     this.mesh = null;
     this.installed = false;
     const P = params;
@@ -346,6 +487,15 @@ export class HairStrands {
         const deq = restTransform(o, rootInv);
         if (deq) { this.mesh = o; this.deq = deq; }
       }
+      if (this.hb && o.isMesh && o.name === 'KM_Head' && !this.hbSkin) {
+        const deq = restTransform(o, rootInv);
+        if (deq) this.hbSkin = { mesh: o, deq };
+      }
+      if (this.hb && o.isMesh && (o.name === 'KM_Hair' || o.name === 'KM_HairCap')) {
+        const deq = restTransform(o, rootInv);
+        if (deq) this.hbMeshes.push({ mesh: o, deq, kind: o.name === 'KM_Hair' ? 'cards' : 'cap' });
+        else console.warn(`HairStrands: ${o.name} has no uniform rest transform: not cut for the hybrid hair`);
+      }
     });
     if (!this.mesh) console.warn('HairStrands: no KM_HairShell with a uniform rest transform: the hair stays as built');
     // (N1) the lock: the photo's camera in rest space, and a check that the selection finds the lock in this GLB
@@ -367,12 +517,29 @@ export class HairStrands {
     }
     this.lockUniforms();
     this.lock = lock;
+    // (web port, the hybrid) the view takeover's vertex: the shell's vertex nearest the fringe's front, and a point 1 cm
+    // from it toward the photo's camera
+    this.viewRep = null; this.viewS = -1; this.theta = 0;
+    if (this.hb && this.mesh && photoCam) {
+      const pos = this.mesh.geometry.attributes.position, d = this.deq, q = new THREE.Vector3(), want = new THREE.Vector3(0.006, 1.70, 0.10);
+      let best = Infinity, rep = -1;
+      for (let i = 0; i < pos.count; i++) {
+        q.fromBufferAttribute(pos, i).multiplyScalar(d.w).add(new THREE.Vector3(d.x, d.y, d.z));
+        const e = q.distanceTo(want);
+        if (e < best) { best = e; rep = i; }
+      }
+      const p0 = new THREE.Vector3().fromBufferAttribute(pos, rep);
+      const rest = p0.clone().multiplyScalar(d.w).add(new THREE.Vector3(d.x, d.y, d.z));
+      const p1 = this.u.kmHsPhotoCam.value.clone().sub(rest).normalize().multiplyScalar(0.01 / d.w).add(p0);
+      this.viewRep = { i: rep, p0, p1, a: new THREE.Vector3(), b: new THREE.Vector3(), c: new THREE.Vector3(), mm: best * 1000 };
+    }
   }
 
   get enabled() { return this.u.kmHsOn.value > 0.5; }
   set enabled(v) { this.u.kmHsOn.value = v ? 1 : 0; }
   get debug() { return this.u.kmHsDebug.value; }
-  /** 0 off, 1 zone weight, 2 strand pattern, 3 ends, 4 the N1 lock (r selection, g removal, b band) */
+  /** 0 off, 1 zone weight, 2 strand pattern, 3 ends, 4 the N1 lock (r selection, g removal, b band), 5 the hybrid's cut
+   *  (r W, g kept) */
   set debug(v) { this.u.kmHsDebug.value = +v || 0; }
   /** (N1) the left-ear lock's removal on / off (on only where the install check found the lock) */
   get lock() { return this.u.kmHsLk.value.x > 0.5; }
@@ -395,8 +562,23 @@ export class HairStrands {
   }
 
   /** The angle (deg) at the lock between the photo's ray (skinned with the head) and the ray to `camPos` (world). */
-  lockTheta(camPos) {
-    const R = this.lockRep, m = this.mesh;
+  lockTheta(camPos) { return this._theta(this.lockRep, camPos); }
+
+  /** (web port, the hybrid) The view takeover for the camera about to draw (main.js drawScene; never the shadow pass's light
+   *  cameras): theta at the front of the fringe -> kmHyAz.w = smoothstep(HYBRID.view, theta). hs.viewS >= 0 sets it. */
+  setView(camera) {
+    if (!this.hb || !this.viewRep) return;
+    let v = this.viewS;
+    if (!(v >= 0)) {
+      this.theta = this._theta(this.viewRep, camera.getWorldPosition(this.viewRep.c));
+      const [a, b] = HYBRID.view, t = Math.min(1, Math.max(0, (this.theta - a) / (b - a)));
+      v = t * t * (3 - 2 * t);
+    }
+    this.hb.kmHyAz.value.w = v;
+  }
+
+  _theta(R, camPos) {
+    const m = this.mesh;
     m.applyBoneTransform(R.i, R.a.copy(R.p0)).applyMatrix4(m.matrixWorld);
     m.applyBoneTransform(R.i, R.b.copy(R.p1)).applyMatrix4(m.matrixWorld);
     R.b.sub(R.a).normalize();
@@ -451,7 +633,8 @@ export class HairStrands {
     const m = this.mesh.material;
     if (!m || m.userData.kmStrands) return this;
     m.userData.kmStrands = true;
-    const uniforms = { ...this.u, kmHsDeq: { value: this.deq.clone() }, kmHsPhotoVP: { value: this.photoVP } };
+    const uniforms = { ...this.u, kmHsDeq: { value: this.deq.clone() }, kmHsPhotoVP: { value: this.photoVP }, ...(this.hb || {}) };
+    const hb = !!this.hb;
     const prev = m.onBeforeCompile;
     const prevKey = m.customProgramCacheKey;
     m.onBeforeCompile = (shader, r) => {
@@ -466,14 +649,78 @@ export class HairStrands {
           + '#ifdef USE_SKINNING\n\tkmHsUp = ( skinMatrix * vec4( kmHsUp, 0.0 ) ).xyz;\n#endif\n\tvKmHsT = normalize( mat3( modelViewMatrix ) * kmHsUp );')
         .replace('#include <project_vertex>', '#include <project_vertex>\n' + GLSL_V_THETA);
       shader.fragmentShader = shader.fragmentShader
-        .replace('void main() {', GLSL_F_PARS + '\nvoid main() {')
-        .replace('#include <map_fragment>', '#include <map_fragment>\n' + GLSL_F_MAP)
+        .replace('void main() {', GLSL_F_PARS + (hb ? GLSL_HB_W + 'uniform vec4 kmHbCut, kmHbRag;\n' : '') + '\nvoid main() {')
+        .replace('#include <map_fragment>', '#include <map_fragment>\n' + GLSL_F_MAP + (hb ? GLSL_F_HB : ''))
         .replace('#include <opaque_fragment>', GLSL_F_SHEEN + '\n#include <opaque_fragment>');
     };
-    m.customProgramCacheKey = () => `${prevKey.call(m)}|km-strands14`;
+    // (the hybrid's cut has its own key: without it the program is today's)
+    m.customProgramCacheKey = () => `${prevKey.call(m)}|km-strands14${hb ? '|km-hb1' : ''}`;
     m.needsUpdate = true;
+    for (const h of this.hbMeshes) this._patchCut(h);
+    if (this.hbSkin) this._patchSkin(this.hbSkin);
     return this;
   }
+
+  /** (web port, the hybrid) The cards / the cap: kept where W is below HYBRID.cards / HYBRID.cap (alpha for the cards, through
+   *  their alpha-to-coverage; a discard for the opaque cap). */
+  _patchCut({ mesh, deq, kind }) {
+    for (const m of Array.isArray(mesh.material) ? mesh.material : [mesh.material]) {
+      if (!m || m.userData.kmHbCut) continue;
+      m.userData.kmHbCut = kind;
+      const cut = this.hb.kmHbCut.value;
+      const level = Object.defineProperty({}, 'value', { get: () => (kind === 'cards' ? cut.z : cut.w), enumerable: true });
+      const uniforms = { ...this.hb, kmHbDeq: { value: deq.clone() }, kmHbLevel: level };
+      const prev = m.onBeforeCompile, prevKey = m.customProgramCacheKey;
+      m.onBeforeCompile = (shader, r) => {
+        if (prev && prev !== THREE.Material.prototype.onBeforeCompile) prev.call(m, shader, r);
+        Object.assign(shader.uniforms, uniforms);
+        shader.vertexShader = shader.vertexShader
+          .replace('void main() {', GLSL_HB_CUT_V + '\nvoid main() {')
+          .replace('#include <begin_vertex>', '#include <begin_vertex>\n\tvKmHbRest = kmHbDeq.w * position + kmHbDeq.xyz;');
+        const body = kind === 'cards'
+          ? '#include <map_fragment>\n{ float kmHbE = kmHbW( vKmHbRest ) - kmHbLevel; float kmHbFw = max( fwidth( kmHbE ), 1e-4 );\n'
+            + '  diffuseColor.a *= 1.0 - smoothstep( -kmHbFw, kmHbFw, kmHbE ); }'
+          : '#include <map_fragment>\nif ( kmHbW( vKmHbRest ) > kmHbLevel ) discard;';
+        shader.fragmentShader = shader.fragmentShader
+          .replace('void main() {', GLSL_HB_W + GLSL_HB_CUT_F + '\nvoid main() {')
+          .replace('#include <map_fragment>', body);
+      };
+      m.customProgramCacheKey = () => `${prevKey.call(m)}|km-hb1-${kind}`;
+      m.needsUpdate = true;
+    }
+  }
+
+  /** (web port) the skin's painted hair under the view takeover (HYBRID.skin; fragment only, off unless kmHyAz.w > 0). */
+  _patchSkin({ mesh, deq }) {
+    const m = mesh.material;
+    if (!m || Array.isArray(m) || !m.map || m.userData.kmHySkin) return;
+    m.userData.kmHySkin = true;
+    const K = HYBRID.skin;
+    const uniforms = {
+      kmHyC: this.hb.kmHyC, kmHyAz: this.hb.kmHyAz, kmHbDeq: { value: deq.clone() },
+      kmHySkT: { value: new THREE.Vector4(...K.temple.c, K.foreheadY[0]) }, kmHySkTR: { value: new THREE.Vector4(...K.temple.r, K.foreheadY[1]) },
+      kmHySkB: { value: new THREE.Vector4(...K.brow.c, K.foreheadZ[0]) }, kmHySkBR: { value: new THREE.Vector4(...K.brow.r, K.foreheadZ[1]) },
+      kmHySkP: { value: new THREE.Vector4(K.ring[0], K.ring[1], K.ratio[0], K.ratio[1]) },
+    };
+    this.hbSkinU = uniforms;
+    const prev = m.onBeforeCompile, prevKey = m.customProgramCacheKey;
+    m.onBeforeCompile = (shader, r) => {
+      if (prev && prev !== THREE.Material.prototype.onBeforeCompile) prev.call(m, shader, r);
+      Object.assign(shader.uniforms, uniforms);
+      shader.vertexShader = shader.vertexShader
+        .replace('void main() {', GLSL_HB_CUT_V + '\nvoid main() {')
+        .replace('#include <begin_vertex>', '#include <begin_vertex>\n\tvKmHbRest = kmHbDeq.w * position + kmHbDeq.xyz;');
+      shader.fragmentShader = shader.fragmentShader
+        .replace('void main() {', 'uniform vec4 kmHyC;\nuniform vec4 kmHyAz;\nvarying vec3 vKmHbRest;\n' + GLSL_HB_SKIN_F + '\nvoid main() {')
+        .replace('#include <map_fragment>', '#include <map_fragment>\n' + GLSL_HB_SKIN);
+    };
+    m.customProgramCacheKey = () => `${prevKey.call(m)}|km-hb1-skin`;
+    m.needsUpdate = true;
+  }
+
+  /** (web port) the hybrid's mix: 0 today's hair, 1 the hybrid (strands at the sides and back); null without the cut */
+  get hybrid() { return this.hb ? this.hb.kmHyC.value.w : null; }
+  set hybrid(v) { if (this.hb) this.hb.kmHyC.value.w = Math.min(1, Math.max(0, +v || 0)); }
 
   /** After live changes to STRANDS (this.P): push them into the uniforms. */
   retune() {
@@ -493,6 +740,12 @@ export class HairStrands {
     u.kmHsEnds.value.set(P.ends.lod, P.ends.band[0], P.ends.band[1], P.lowpassLod);
     u.kmHsEnds2.value.set(P.ends.width, P.ends.len, P.graze[0], P.graze[1]);
     this.lockUniforms(); this.lock = this._lockWant;
+    if (this.hb) {        // (web port) the hybrid's cut from HYBRID
+      const H = HYBRID, u2 = this.hb;
+      u2.kmHyC.value.set(...H.centre, u2.kmHyC.value.w); u2.kmHyAz.value.set(H.az[0], H.az[1], H.width, u2.kmHyAz.value.w);
+      u2.kmHbTop.value.set(...H.top); u2.kmHbEarC.value.set(...H.ear.c, H.ear.inflate); u2.kmHbEarR.value.set(...H.ear.r, 0);
+      u2.kmHbCut.value.set(H.shell[0], H.shell[1], H.cards, H.cap); u2.kmHbRag.value.set(...H.rag);
+    }
   }
 }
 
