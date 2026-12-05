@@ -96,6 +96,14 @@ export const HYBRID = {
   // 323-327) the shell's leftover lock groups stood as dark strips over the temple, a tab beside the eye and wavy cards,
   // over ~5 deg; the strands alone were clean. (1, 1, 1: as before)
   viewPhoto: [3.0, 2.0, 3.5],
+  // (r15 polish) the opened near ear (the seam's yaw ramp below; side: [Kyle's right, his left]): there the strands are kept off
+  // the ear (strand_hair.js earKeep), so the shell's ragged lock-group ends no longer had strands behind them: their slivers
+  // drew as dotted lines of ear / scalp skin along and just inside the photo hair's lower edge (yaw -12..-25). Inside the ear
+  // zone (the inflated ear ellipsoid, fully to zone[0] x its size, none from zone[1]) the shell's level range goes to one
+  // level (`level`: a clean cut, the photo hair's own edge; 0.5 left a straight cut with bristles under it, 0.95 a dark block
+  // behind the ear at -12; zone 1.2-1.5 let the dots back). Live view only (fades out over the takeover's first 0.1); the
+  // drawn shell only (fa > 0): in the shadow pass's depth it moved the temple's shadow (forehead box +-1 at yaw -18)
+  earEdge: { side: [1, 0], level: 0.7, zone: [1.5, 2.0] },
   // (polish 2026-12-04, H1) the side seam. back: the side ramp's half width behind az (deg; in front it stays `width`).
   // seam (fix pass 2026-12-04: was one hysteresis switch for both ears at 2.9 / 3.4 deg, which the idle sway and the
   // pointer look-around crossed all the time: both ear tops snapped): per side and stateless. The ear zone of the side
@@ -160,24 +168,41 @@ vec2 kmHbSpace( vec3 r ) {
   vec3 d = r - vec3( kmHbHead.x, kmHbHead.w, kmHbHead.y );
   return vec2( atan( d.x, d.z ), -acos( clamp( d.y / max( length( d ), 1e-5 ), -1.0, 1.0 ) ) ) * kmHbHead.z;
 }
+uniform vec4 kmHbFlat;   // (r15 polish) HYBRID.earEdge: side right, left, level
+uniform vec2 kmHbFlat2;  // its zone (the inflated ear ellipsoid's size)
 float kmHbShellE( vec3 r, float w, float fa ) {
   vec2 s = kmHbSpace( r );
   float g = 0.75 * kmHbNoise( vec2( s.x / kmHbRag.x, s.y / kmHbRag.y ) + vec2( 13.0, 71.0 ) )
           + 0.25 * ( fa > 0.0 ? mix( 0.5, kmHbNoise( vec2( s.x / kmHbRag.z, s.y / kmHbRag.w ) + vec2( 3.0, 29.0 ) ), smoothstep( 1.5, 3.0, kmHbRag.z / fa ) )
                               : kmHbNoise( vec2( s.x / kmHbRag.z, s.y / kmHbRag.w ) + vec2( 3.0, 29.0 ) ) );
-  return w - mix( kmHbCut.x, kmHbCut.y, g );
+  float lv = mix( kmHbCut.x, kmHbCut.y, g );
+  {   // (r15 polish) the opened near ear: one level (HYBRID.earEdge; a branch: the views with the ear zone closed keep their
+      // bits; drawn only: fa 0 is the shadow pass)
+    float f = ( r.x < kmHyC.x ? kmHySeam.x * kmHbFlat.x : kmHySeam.w * kmHbFlat.y ) * kmHySeam.y;
+    if ( f > 0.0 && fa > 0.0 ) {
+      float ed = length( ( vec3( abs( r.x ), r.yz ) - kmHbEarC.xyz ) / ( kmHbEarR.xyz * kmHbEarC.w ) );
+      f *= ( 1.0 - smoothstep( kmHbFlat2.x, kmHbFlat2.y, ed ) ) * ( 1.0 - smoothstep( 0.0, 0.1, kmHyAz.w ) );
+      lv = mix( lv, kmHbFlat.z, f );
+    }
+  }
+  return w - lv;
 }
 `;
+function earEdgeSet(u, P) {
+  const e = P.earEdge || { side: [0, 0], level: 0.7, zone: [1, 1.5] };
+  u.kmHbFlat.value.set(e.side[0], e.side[1], e.level, 0); u.kmHbFlat2.value.set(e.zone[0], e.zone[1]);
+}
 /** The hybrid's shared uniforms (one set: the shell, cards, cap, the strands and the shadow pass's hair depth materials read
  *  the same objects; kyle_shadows.js setHairCut(hs) uses hs.patchDepth). */
 export function hybridUniforms(P = HYBRID) {
   const C = { value: new THREE.Vector4(...P.centre, 0) }, Az = { value: new THREE.Vector4(P.az[0], P.az[1], P.width, 0) };
-  return {
+  const U = {
     kmHyC: C, kmHyAz: Az,
     kmHbTop: { value: new THREE.Vector4(...P.top) },
     kmHbEarC: { value: new THREE.Vector4(...P.ear.c, P.ear.inflate) }, kmHbEarR: { value: new THREE.Vector4(...P.ear.r, 0) },
     kmHbCut: { value: new THREE.Vector4(P.shell[0], P.shell[1], P.cards, P.cap) },
     kmHbTk: { value: new THREE.Vector3(...(P.viewPhoto || [1, 1, 1])) },
+    kmHbFlat: { value: new THREE.Vector4() }, kmHbFlat2: { value: new THREE.Vector2() },
     kmHbRag: { value: new THREE.Vector4(...P.rag) },
     kmHbHead: { value: new THREE.Vector4(STRANDS.head.cx, STRANDS.head.cz, STRANDS.head.r, STRANDS.head.cy) },
     kmHySeam: { value: new THREE.Vector4(0, P.seam.earShare, P.back, 0) },
@@ -186,6 +211,8 @@ export function hybridUniforms(P = HYBRID) {
     kmHbLift2: { value: new THREE.Vector4(P.lift.cover[0], P.lift.cover[1], 0, 0) },
     kmHbLiftOn: { value: 0 },                       // P.lift.on once the envelope is built
   };
+  earEdgeSet(U, P);
+  return U;
 }
 // (polish H1) the strands' lift to the shell's envelope near the seam (strand_hair.js; GLSL_HB_W before it): rest-space offset
 export const GLSL_HB_LIFT = /* glsl */`
@@ -976,6 +1003,7 @@ export class HairStrands {
       u2.kmHbTop.value.set(...H.top); u2.kmHbEarC.value.set(...H.ear.c, H.ear.inflate); u2.kmHbEarR.value.set(...H.ear.r, 0);
       u2.kmHbCut.value.set(H.shell[0], H.shell[1], H.cards, H.cap); u2.kmHbRag.value.set(...H.rag);
       if (u2.kmHbTk) u2.kmHbTk.value.set(...(H.viewPhoto || [1, 1, 1]));
+      if (u2.kmHbFlat) earEdgeSet(u2, H);
       u2.kmHySeam.value.set(u2.kmHySeam.value.x, H.seam.earShare, H.back, u2.kmHySeam.value.w);
       u2.kmHbLift.value.set(H.lift.margin, H.lift.max, H.lift.az[0], H.lift.az[1]);
       u2.kmHbLift2.value.set(H.lift.cover[0], H.lift.cover[1], 0, 0);

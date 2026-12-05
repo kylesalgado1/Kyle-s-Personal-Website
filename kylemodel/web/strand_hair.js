@@ -72,6 +72,11 @@ export const STRAND_HAIR = {
   // outline with corners between cells (a faceted top at pr2); now ~3 px, round, the wires still gone)
   stray: { grid: 64, minN: 20, pct: 0.95, el: [20, 35], keep: 0, scale: 8, blur: 1 },
   sideMinPx: 1.25,
+  // (r15 polish) ...but not on the crown where it faces the view (above elevation sideMinCrown.el[0..1], deg about the hybrid
+  // axis' centre, and |hair normal . view| above facing[0..1]): there the fewer, wider ribbons opened the sparse whorl into a
+  // dark slit (orbit 90 pr 1: luminance p5 0.0053 at v0 -> 0.0036; now 0.0052). The crown's silhouette keeps the width (its
+  // shimmer unchanged: build/verify/port/r15/polish/b-shimmer2.txt); the fringe and the sides are below the elevation
+  sideMinCrown: { el: [15, 25], facing: [0.3, 0.5] },
   tauGain: 0.0,                   // stage A's column coverage (march through strands_vol.bin): 0 = off (opaque strands add up)
   // (polish H2) the fringe under the view takeover (side / orbit views; never live): Cycles draws it as a dense, soft mass,
   // ours read as a see-through comb. Front strands (|azimuth| below fringeAz[0], fading out by fringeAz[1], deg about
@@ -128,6 +133,7 @@ uniform vec4 kmLive;              // (r15) live view: visibility share Kyle's ri
 uniform vec4 kmLive2;             // (r15 review) the share below: right / left, its rest y ramp (fully below x, liveVis above y)
 uniform vec2 kmStray;             // (r15) x: the share of its excess a crown point keeps, y: mm per unit of kmTan.w
 uniform float kmSideMinPx;        // (r15) the narrowest ribbon under the view takeover (device px)
+uniform vec4 kmSideMinCr;         // (r15 polish) the crown keeps minPx: elevation ramp (deg), facing ramp (|N.V|)
 uniform vec4 kmFringe;            // width gain, tau gain, az from, az to (deg)
 uniform vec3 kmFar;               // (r15) the far cheek: W from, W to, visibility lift
 uniform vec3 kmHbTk;              // (r15 review) z: the cut's pace under the takeover (hair_strands.js HYBRID.viewPhoto)
@@ -206,7 +212,13 @@ void main() {
 #endif
   float mpx = kmMinPx;
 #ifdef KM_HB
-  if (kmHyAz.w * kmHyC.w > 0.0) mpx = mix(kmMinPx, kmSideMinPx, kmHyAz.w * kmHyC.w);   // (r15) side views
+  if (kmHyAz.w * kmHyC.w > 0.0) {   // (r15) side views; (r15 polish) not on the crown where it faces the view
+    vec3 dq = p - kmHyC.xyz;
+    float el = degrees(asin(clamp(dq.y / max(length(dq), 1e-5), -1.0, 1.0)));
+    vec3 ng = normalize(mat3(modelMatrix) * (mat3(B) * (p - kmStrHeadC)));
+    float cr = smoothstep(kmSideMinCr.x, kmSideMinCr.y, el) * smoothstep(kmSideMinCr.z, kmSideMinCr.w, abs(dot(ng, normalize(cameraPosition - pw.xyz))));
+    mpx = mix(kmMinPx, kmSideMinPx, kmHyAz.w * kmHyC.w * (1.0 - cr));
+  }
 #endif
   float drawPx = max(wPx, mpx);
   // thinner than minPx: drawn minPx wide where its share wPx / minPx is above the strand's own level, else collapsed
@@ -477,7 +489,7 @@ export class StrandHair {
       kmStrHeadC: { value: new THREE.Vector3(...hdr.head_centre) },
       kmRadius: { value: new THREE.Vector2(...hdr.radius_m) },
       kmWidthGain: { value: 1 }, kmMinPx: { value: this.P.minPx }, kmViewH: { value: 1000 }, kmTipFade: { value: this.P.tipFade },
-      kmStray: { value: new THREE.Vector2(this.P.stray.keep, this.P.stray.scale) }, kmSideMinPx: { value: this.P.sideMinPx },
+      kmStray: { value: new THREE.Vector2(this.P.stray.keep, this.P.stray.scale) }, kmSideMinPx: { value: this.P.sideMinPx }, kmSideMinCr: { value: new THREE.Vector4(...this.P.sideMinCrown.el, ...this.P.sideMinCrown.facing) },
       kmEnv: { value: null }, kmEnvOn: { value: 0 }, kmEnvScale: { value: 1 },
       kmAlbedo: { value: new THREE.Vector3(...this.P.albedo) }, kmToneSpread: { value: this.P.toneSpread },
       kmAoFloor: { value: this.P.aoFloor }, kmAoPow: { value: this.P.aoPow }, kmNeutral: { value: this.P.neutral },
@@ -751,7 +763,7 @@ export class StrandHair {
     const P = this.P;
     u.kmMinPx.value = P.minPx; u.kmTipFade.value = P.tipFade; u.kmHullPx.value = P.hullPx;
     u.kmStray.value.x = P.stray.keep;     // (r15; the excess in kmTan.w is baked at load: grid / pct / el / scale need a reload)
-    u.kmSideMinPx.value = P.sideMinPx;
+    u.kmSideMinPx.value = P.sideMinPx; u.kmSideMinCr.value.set(...P.sideMinCrown.el, ...P.sideMinCrown.facing);
     // (the hull's visibility is set by the enabled setter only: this also runs as the shadow caster's onBeforeRender, inside
     // the shadow pass, which hides the meshes it does not know, the hull among them, for all of its tiles)
     u.kmAlbedo.value.set(...P.albedo); u.kmToneSpread.value = P.toneSpread;
