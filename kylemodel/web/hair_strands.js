@@ -105,14 +105,17 @@ export const HYBRID = {
   // the fringe's strand ends in the shell's alpha must not show through); off under the view takeover
   lift: { margin: 0.003, max: 0.035, az: [-14, -4], cover: [0.04, 0.35], passes: 4, pct: 0.99, on: 1 },
   // the head texture's painted hair (the photo's fringe strokes on the forehead, the smudges at the temples beside the eyes):
-  // under the view takeover only (the shell covers them in every live view), a texel darker than the brightest of its
-  // ring neighbours (radius ring[0], ring[1] in UV) is lifted toward it inside these zones (rest model space, mirrored in x)
+  // under the view takeover only (the shell covers them in every live view), a texel darker than the local skin (the mean
+  // of its ring neighbours brighter than robust x the rings' mean; radius ring[0..2] in UV) is lifted toward it inside these
+  // zones (rest model space, mirrored in x). (r15: not toward the brightest neighbour: that is the lid / eye-corner highlight,
+  // it left a pale patch beside the eye and ring echoes in the side views)
   skin: {
     temple: { c: [0.066, 1.668, 0.054], r: [0.028, 0.044, 0.040] },   // (polish H3: was c y 1.672 z 0.058, r 22/34/30 mm)
     foreheadY: [1.684, 1.694], foreheadZ: [0.030, 0.050],
     brow: { c: [0.032, 1.686, 0.086], r: [0.032, 0.010, 0.022] },   // kept (the eyebrows are dark too)
-    ring: [0.012, 0.024, 0.045], ratio: [0.92, 0.72],              // lifted fully below ratio[1] x the rings' brightest
+    ring: [0.012, 0.024, 0.045], ratio: [0.92, 0.72],              // lifted fully below ratio[1] x the local skin
                                                                    // (polish H3: + the 0.045 ring, for the wide forehead strokes)
+    robust: 0.85,                                                  // the skin taps: brighter than this x the rings' mean (r15)
   },
 };
 // the weight (rest model space); kmHyC.w is the mix
@@ -456,7 +459,7 @@ uniform vec4 kmHySkTR;     // its radii, w: forehead y full
 uniform vec4 kmHySkB;      // brow ellipsoid centre, w: forehead z from
 uniform vec4 kmHySkBR;     // its radii, w: forehead z full
 uniform vec4 kmHySkP;      // ring radii (UV), ratio full, ratio none
-uniform vec4 kmHySkP2;     // x: the third ring's radius (UV)
+uniform vec4 kmHySkP2;     // x: the third ring's radius (UV), y: the skin taps' cut (x the rings' mean)
 `;
 const GLSL_HB_SKIN = /* glsl */`
 #ifdef USE_MAP
@@ -470,13 +473,18 @@ const GLSL_HB_SKIN = /* glsl */`
     float kz = max( kzt, kzf ) * ( 1.0 - kbr ) * kmT;
     if ( kz > 0.0 ) {
       vec3 klw = vec3( 0.2126, 0.7152, 0.0722 );
-      vec3 kbest = sampledDiffuseColor.rgb; float kLb = dot( kbest, klw );
+      vec3 kcs[24]; float kls[24]; float kmu = 0.0;
       for ( int i = 0; i < 24; i ++ ) {
         float kang = float( i ) * 0.3926991 + ( i >= 8 && i < 16 ? 0.19634954 : 0.0 ) + ( i >= 16 ? 0.0981748 : 0.0 );
         vec2 ko = vec2( cos( kang ), sin( kang ) ) * ( i >= 16 ? kmHySkP2.x : i >= 8 ? kmHySkP.y : kmHySkP.x );
-        vec3 kc = texture2D( map, vMapUv + ko ).rgb; float kL = dot( kc, klw );
-        if ( kL > kLb ) { kbest = kc; kLb = kL; }
+        kcs[i] = texture2D( map, vMapUv + ko ).rgb; kls[i] = dot( kcs[i], klw ); kmu += kls[i];
       }
+      // the local skin: the mean of the ring taps brighter than kmHySkP2.y x the rings' mean (the hair taps left out);
+      // not the brightest tap (r15: that is the lid / eye-corner / nose-side highlight, it left a pale patch and ring echoes)
+      kmu *= kmHySkP2.y / 24.0;
+      vec3 kbest = vec3( 0.0 ); float kn = 0.0;
+      for ( int i = 0; i < 24; i ++ ) { float kw = step( kmu, kls[i] ); kbest += kcs[i] * kw; kn += kw; }
+      kbest /= max( kn, 1.0 ); float kLb = dot( kbest, klw );
       float kr = dot( sampledDiffuseColor.rgb, klw ) / max( kLb, 1e-4 );
       float ka = kz * ( 1.0 - smoothstep( kmHySkP.w, kmHySkP.z, kr ) );
       diffuseColor.rgb = mix( diffuseColor.rgb, diffuseColor.rgb / max( sampledDiffuseColor.rgb, vec3( 1e-4 ) ) * kbest, ka );
@@ -904,7 +912,7 @@ export class HairStrands {
       kmHySkT: { value: new THREE.Vector4(...K.temple.c, K.foreheadY[0]) }, kmHySkTR: { value: new THREE.Vector4(...K.temple.r, K.foreheadY[1]) },
       kmHySkB: { value: new THREE.Vector4(...K.brow.c, K.foreheadZ[0]) }, kmHySkBR: { value: new THREE.Vector4(...K.brow.r, K.foreheadZ[1]) },
       kmHySkP: { value: new THREE.Vector4(K.ring[0], K.ring[1], K.ratio[0], K.ratio[1]) },
-      kmHySkP2: { value: new THREE.Vector4(K.ring[2] ?? K.ring[1], 0, 0, 0) },
+      kmHySkP2: { value: new THREE.Vector4(K.ring[2] ?? K.ring[1], K.robust ?? 0.85, 0, 0) },
     };
     this.hbSkinU = uniforms;
     const prev = m.onBeforeCompile, prevKey = m.customProgramCacheKey;

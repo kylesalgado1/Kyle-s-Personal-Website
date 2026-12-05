@@ -43,15 +43,40 @@ export const STRAND_HAIR = {
   aoFloor: 0.10,                  // visibility never darkens below this share (multiple scattering inside the hair)
   aoPow: 0.8,
   neutral: 0.6,                   // share of the light's chroma removed (the env light's green gain turns dark hair grey-green)
+  // (r15) the live view only ((1 - view takeover) x hybrid mix; side / orbit views keep the look above, Cycles-matched):
+  // the photo's hair beside the strands carries its own occlusion and the photo's key light (from Kyle's right) in its
+  // texture, and takes the light's full chroma. The strands' baked visibility (0.2-0.5 at the seam) and neutral made them
+  // 2.4-2.7x darker on his right, 1.3x on his left, and cooler (b/g 1.21 vs the shell's 1.09). In the live view the
+  // diffuse visibility goes this share of the way to 1 ([Kyle's right, left], ramp +-2 cm about the hybrid axis; the
+  // sheen keeps its own), and neutral is liveNeutral (notes: build/verify/port/r15/colour/NOTES.md).
+  liveVis: [1.0, 0.4],
+  liveNeutral: 0,
   sheen: 0.002,                   // specular share of the sheen (IBL, rough); the photo's hair is ~0.01 linear: keep it small
   sheenRough: 0.35,
   tipFade: 0.12,                  // the last share of a strand thins (fewer of them reach the very tip)
+  // (r15) side views only (x the takeover): the crown's outermost points stood out of the hair as loose wires on the sky
+  // (orbit 45-315). Each point's excess over the envelope (the radius percentile `pct` about head_centre per cell of a
+  // grid x grid octahedral map of the upper hemisphere, cells with >= minN points, bilinear; x smoothstep(el) of its
+  // elevation, deg) is baked into kmTan.w (mm / scale) at load; the vertex shader pulls the point in to the envelope,
+  // keeping the share `keep` of its excess (1 = off). sideMinPx: the narrowest ribbon there (minPx in the live views;
+  // wider = fewer sub-pixel edges over the skin: the fringe tips shimmered while the camera moved)
+  stray: { grid: 64, minN: 20, pct: 0.9, el: [20, 35], keep: 0, scale: 8 },
+  sideMinPx: 1.25,
   tauGain: 0.0,                   // stage A's column coverage (march through strands_vol.bin): 0 = off (opaque strands add up)
   // (polish H2) the fringe under the view takeover (side / orbit views; never live): Cycles draws it as a dense, soft mass,
   // ours read as a see-through comb. Front strands (|azimuth| below fringeAz[0], fading out by fringeAz[1], deg about
   // HYBRID.centre) get fringeWidth x their width and the column coverage (the march through strands_vol.bin) with fringeTau,
   // both x the takeover
   fringeWidth: 2.2, fringeTau: 4.0, fringeAz: [80, 110],
+  // (r15, the far cheek's dark bits) turning away opens a gap between the far cheek and the photo's lock: the front strands
+  // there (W below far[0..1]) lie under the hair the photo kept and have little baked sky; on the side turned away (the
+  // seam's yaw ramp: 0 at rest and in the look-around), off under the view takeover, their visibility is lifted by far[2]
+  far: [0.3, 0.6, 1.0],
+  // (r15) ...but not to the tip: the column coverage fades out over t in [fringeTip[0], 1] and the width gain over
+  // [fringeTip[1], 1] (the coverage override drew every strand to its last point at full width: a blunt comb edge).
+  // t is quantised (12 points: ..., 0.82, 0.91, 1): 0.9 frees the last point only (each strand ends in a wedge);
+  // 0.85 also thins a third of the second-to-last (sparser). Never exactly 1 (smoothstep(1, 1, t) is undefined)
+  fringeTip: [0.9, 0.6],
   hullPx: 1.6,                    // depth hull (device px, 0 = off): see the hull below
   casterStrands: 4096,            // the shadow caster draws this prefix (wider per strand: the same coverage), 12 depth passes
 };
@@ -67,6 +92,7 @@ uniform float kmWidthGain;
 uniform float kmMinPx;
 uniform float kmViewH;
 uniform float kmTipFade;
+uniform vec2 kmFringeTip;         // (r15) t where the fringe's column coverage (x) and width gain (y) start to fade out to the tip
 #ifdef KM_HULL
 uniform float kmHullPx;
 #endif
@@ -81,13 +107,17 @@ uniform float kmTauGain;
 #ifdef KM_HB
 ${GLSL_HB_W}
 ${GLSL_HB_LIFT}
-uniform vec2 kmHbStr;
-uniform vec4 kmFringe;            // width gain, tau gain, az from, az to (deg)             // the strands' own levels: a point is kept where W > mix(x, y, random)
+uniform vec2 kmHbStr;            // the strands' own levels: a point is kept where W > mix(x, y, random)
+uniform vec4 kmLive;              // (r15) live view: visibility share Kyle's right / left, neutral, side ramp half width (m)
+uniform vec2 kmStray;             // (r15) x: the share of its excess a crown point keeps, y: mm per unit of kmTan.w
+uniform float kmSideMinPx;        // (r15) the narrowest ribbon under the view takeover (device px)
+uniform vec4 kmFringe;            // width gain, tau gain, az from, az to (deg)
+uniform vec3 kmFar;               // (r15) the far cheek: W from, W to, visibility lift
 #endif
 #ifdef KM_BREEZE
 KM_BREEZE_GLSL
 #endif
-attribute vec4 kmTan;     // xyz tangent (model), w unused
+attribute vec4 kmTan;     // xyz tangent (model), w the point's excess over the crown's envelope (r15: x P.stray.scale mm)
 attribute vec4 kmPt;      // ao(sqrt), neck share, t along strand, side
 attribute vec4 kmStr;     // tone, width/255 (x 255 / 32 = real strands per strand), random (the hybrid), random (coverage)
 #ifndef KM_DEPTH
@@ -95,9 +125,11 @@ varying float vAo;
 varying float vTone;
 varying float vNeck;
 varying float vW;
+varying float vKmFar;
 varying vec3 vN;
 varying vec3 vT;
 varying vec3 vV;
+varying vec2 vKmLive;     // (r15) x: the live view (1 - takeover) x mix, y: x the visibility share of this side
 #endif
 void main() {
   vec3 p = kmLo + position * kmSize;
@@ -109,6 +141,9 @@ void main() {
 #endif
 #ifdef KM_HB
   pd += kmHbLiftV( p );     // (polish H1) near the seam: out to the shell's surface
+  // (r15) side views: crown points standing out of the hair's envelope pulled in to it (they drew as loose wires on the sky).
+  // A branch, not a multiply by 0: the plain form changed the live views' bits (y +-6 / +-18, compiler).
+  if ( kmHyAz.w * kmHyC.w > 0.0 ) pd -= normalize( p - kmStrHeadC ) * ( kmTan.w * kmStray.y * ( 1.0 - kmStray.x ) * 0.001 * kmHyAz.w * kmHyC.w );
 #endif
   vec3 pm = (B * vec4(pd, 1.0)).xyz;
   vec4 pw = modelMatrix * vec4(pm, 1.0);
@@ -127,7 +162,7 @@ void main() {
   {   // (polish H2) the fringe under the takeover
     vec3 dq = p - kmHyC.xyz;
     fr = (1.0 - smoothstep(kmFringe.z, kmFringe.w, degrees(atan(abs(dq.x), dq.z)))) * kmHyAz.w * kmHyC.w;
-    wTrue *= 1.0 + (kmFringe.x - 1.0) * fr;
+    wTrue *= 1.0 + (kmFringe.x - 1.0) * fr * (1.0 - smoothstep(kmFringeTip.y, 1.0, t));
   }
 #endif
   float pxPerM = 0.5 * kmViewH * projectionMatrix[1][1] / (ortho ? 1.0 : max(-pv.z, 1e-4));
@@ -139,7 +174,11 @@ void main() {
   float lvl = mix(kmHbStr.x, kmHbStr.y, kmStr.z);
   wPx *= smoothstep(lvl, lvl + 0.08, w);
 #endif
-  float drawPx = max(wPx, kmMinPx);
+  float mpx = kmMinPx;
+#ifdef KM_HB
+  if (kmHyAz.w * kmHyC.w > 0.0) mpx = mix(kmMinPx, kmSideMinPx, kmHyAz.w * kmHyC.w);   // (r15) side views
+#endif
+  float drawPx = max(wPx, mpx);
   // thinner than minPx: drawn minPx wide where its share wPx / minPx is above the strand's own level, else collapsed
   float on = step(0.002 + 0.996 * kmStr.w, wPx / drawPx);
 #if defined( KM_TAU ) && ! defined( KM_DEPTH )
@@ -157,7 +196,7 @@ void main() {
       if (v.g > 0.5) break;
       tau += kmVolEnc.x * (exp(v.r * kmVolEnc.y) - 1.0) * kmVolStep;
     }
-    on = max(on, step(0.002 + 0.996 * kmStr.w, 1.0 - exp(-tau * tauG)) * step(1e-6, wPx));
+    on = max(on, step(0.002 + 0.996 * kmStr.w, (1.0 - exp(-tau * tauG)) * (1.0 - fr * smoothstep(kmFringeTip.x, 1.0, t))) * step(1e-6, wPx));
   }
 #endif
 #ifdef KM_HULL
@@ -175,6 +214,18 @@ void main() {
   vTone = kmStr.x;
   vNeck = wn;
   vW = w;
+  vKmFar = 0.0;
+#ifdef KM_HB
+  // (r15) the side turned away: his right (x < 0) opens with the view's + yaw (kmHySeam.w), his left with - yaw
+  vKmFar = mix(kmHySeam.w, kmHySeam.x, smoothstep(-0.01, 0.01, p.x - kmHyC.x)) * (1.0 - smoothstep(kmFar.x, kmFar.y, w))
+         * (1.0 - kmHyAz.w) * kmHyC.w;
+#endif
+#ifdef KM_HB
+  vKmLive.x = (1.0 - kmHyAz.w) * kmHyC.w;
+  vKmLive.y = vKmLive.x * mix(kmLive.x, kmLive.y, smoothstep(-kmLive.w, kmLive.w, p.x - kmHyC.x));
+#else
+  vKmLive = vec2(0.0);
+#endif
 #endif
   gl_Position = projectionMatrix * pv;
 }`;
@@ -188,9 +239,12 @@ uniform float kmToneSpread;
 uniform float kmAoFloor;
 uniform float kmAoPow;
 uniform float kmNeutral;
+uniform vec4 kmLive;
 uniform float kmSheen;
 uniform float kmSheenRough;
 uniform int kmDebug;
+uniform vec3 kmFar;
+varying float vKmFar;
 varying float vAo;
 varying float vTone;
 varying float vNeck;
@@ -198,8 +252,9 @@ varying float vW;
 varying vec3 vN;
 varying vec3 vT;
 varying vec3 vV;
+varying vec2 vKmLive;
 float kmLum(vec3 c) { return dot(c, vec3(0.2126, 0.7152, 0.0722)); }
-vec3 kmNeutralise(vec3 c) { float l = kmLum(c); return mix(c, vec3(l), kmNeutral); }
+vec3 kmNeutralise(vec3 c) { float l = kmLum(c); return mix(c, vec3(l), mix(kmNeutral, kmLive.z, vKmLive.x)); }
 void main() {
   vec3 col;
   if (kmDebug == 1) col = vec3(1.0);
@@ -211,9 +266,10 @@ void main() {
     vec3 n = normalize(vN);
     vec3 V = normalize(vV);
     float vis = mix(kmAoFloor, 1.0, pow(clamp(vAo, 0.0, 1.0), kmAoPow));
+    vis = mix(vis, 1.0, vKmFar * kmFar.z);     // (r15) the far cheek's gap: lit like the photo's hair beside it
     vec3 irr = kmEnvOn > 0.5 ? textureLod(kmEnv, n, KM_ENV_MAX_LOD).rgb * kmEnvScale : vec3(1.0);
     vec3 alb = kmAlbedo * (1.0 + kmToneSpread * (vTone - 0.5) * 2.0);
-    col = alb * kmNeutralise(irr) * vis;
+    col = alb * kmNeutralise(irr) * mix(vis, 1.0, vKmLive.y);   // (r15) live view: diffuse only (the sheen keeps vis)
     // sheen: the IBL in the mirror direction about the hair normal, rough
     vec3 R = reflect(-V, n);
     float r = kmSheenRough;
@@ -230,6 +286,46 @@ void main() {
 const DEPTH_FRAG = /* glsl */ `
 #include <packing>
 void main() { gl_FragColor = packDepthToRGBA( gl_FragCoord.z ); }`;
+
+/** (r15) Each point's excess (mm, >= 0) over the hair's envelope (STRAND_HAIR.stray): the o.pct radius percentile about C
+ *  (head_centre) per cell of an o.grid x o.grid octahedral map of the upper hemisphere (no pole: cells of similar size; cells
+ *  with fewer than o.minN points left out), bilinear between cell centres, x smoothstep(o.el) of the point's elevation (deg).
+ *  Points below C: 0. P(i, c): point i's coordinate c (rest model space, m). ~40 ms for the 393k points (M5 Pro, node). */
+function strayExcess(P, npts, C, o) {
+  const G = o.grid, bins = Array.from({ length: G * G }, () => []);
+  const r = new Float32Array(npts), U = new Float32Array(npts), V = new Float32Array(npts), el = new Float32Array(npts).fill(-90);
+  for (let i = 0; i < npts; i++) {
+    const x = P(i, 0) - C[0], y = P(i, 1) - C[1], z = P(i, 2) - C[2];
+    r[i] = Math.hypot(x, y, z);
+    if (!(y > 0)) continue;
+    el[i] = Math.asin(Math.min(1, y / r[i])) * 180 / Math.PI;
+    const s = Math.abs(x) + y + Math.abs(z);
+    U[i] = (x / s * 0.5 + 0.5) * G; V[i] = (z / s * 0.5 + 0.5) * G;
+    bins[Math.min(G - 1, Math.floor(V[i])) * G + Math.min(G - 1, Math.floor(U[i]))].push(r[i]);
+  }
+  const env = new Float32Array(G * G);
+  for (let b = 0; b < G * G; b++) {
+    const a = bins[b];
+    if (a.length < o.minN) continue;
+    a.sort((u, v) => u - v);
+    env[b] = a[Math.floor(o.pct * (a.length - 1))];
+  }
+  const ex = new Float32Array(npts), [e0, e1] = o.el;
+  for (let i = 0; i < npts; i++) {
+    const t = Math.min(1, Math.max(0, (el[i] - e0) / (e1 - e0))), g = t * t * (3 - 2 * t);
+    if (g <= 0) continue;
+    const u = U[i] - 0.5, v = V[i] - 0.5, i0 = Math.floor(u), j0 = Math.floor(v), fu = u - i0, fv = v - j0;
+    let s = 0, w = 0;
+    for (let a = 0; a < 2; a++) for (let b = 0; b < 2; b++) {
+      const ii = i0 + a, jj = j0 + b;
+      if (ii < 0 || jj < 0 || ii >= G || jj >= G || !(env[jj * G + ii] > 0)) continue;
+      const wt = (a ? fu : 1 - fu) * (b ? fv : 1 - fv);
+      s += wt * env[jj * G + ii]; w += wt;
+    }
+    if (w > 1e-3) ex[i] = Math.max(0, (r[i] - s / w) * 1000) * g;
+  }
+  return ex;
+}
 
 export class StrandHair {
   /** Start the download: { hdr, bin, vol } (array buffers). Call as early as possible (it needs nothing else). */
@@ -278,6 +374,8 @@ export class StrandHair {
     let rnd = 0x9e3779b9;
     const rand = () => { rnd ^= rnd << 13; rnd ^= rnd >>> 17; rnd ^= rnd << 5; return (rnd >>> 0) / 4294967296; };
     this.lengths = new Float32Array(NB);
+    // (r15) each point's excess over the crown's envelope -> kmTan.w (all strands: the field is the same whatever prefix is built)
+    const ST = this.P.stray, ex = strayExcess(P, NPT, hdr.head_centre, ST);
     for (let s = 0; s < NB; s++) {
       const r8 = Math.floor(rand() * 255), c8 = Math.floor(rand() * 255);
       let L = 0;
@@ -292,6 +390,7 @@ export class StrandHair {
           const v = i * 2 + side;
           vpos[v * 3] = pos[i * 3]; vpos[v * 3 + 1] = pos[i * 3 + 1]; vpos[v * 3 + 2] = pos[i * 3 + 2];
           vtan[v * 4] = Math.round(tx * 127); vtan[v * 4 + 1] = Math.round(ty * 127); vtan[v * 4 + 2] = Math.round(tz * 127);
+          vtan[v * 4 + 3] = Math.round(Math.min(1, ex[i] / ST.scale) * 127);
           vpt[v * 4] = ao[i]; vpt[v * 4 + 1] = wn[i]; vpt[v * 4 + 2] = Math.round((j / (NP - 1)) * 255); vpt[v * 4 + 3] = side * 255;
           vstr[v * 4] = tone[s]; vstr[v * 4 + 1] = width[s]; vstr[v * 4 + 2] = r8; vstr[v * 4 + 3] = c8;
         }
@@ -326,12 +425,16 @@ export class StrandHair {
       kmStrHeadC: { value: new THREE.Vector3(...hdr.head_centre) },
       kmRadius: { value: new THREE.Vector2(...hdr.radius_m) },
       kmWidthGain: { value: 1 }, kmMinPx: { value: this.P.minPx }, kmViewH: { value: 1000 }, kmTipFade: { value: this.P.tipFade },
+      kmStray: { value: new THREE.Vector2(this.P.stray.keep, this.P.stray.scale) }, kmSideMinPx: { value: this.P.sideMinPx },
       kmEnv: { value: null }, kmEnvOn: { value: 0 }, kmEnvScale: { value: 1 },
       kmAlbedo: { value: new THREE.Vector3(...this.P.albedo) }, kmToneSpread: { value: this.P.toneSpread },
       kmAoFloor: { value: this.P.aoFloor }, kmAoPow: { value: this.P.aoPow }, kmNeutral: { value: this.P.neutral },
+      kmLive: { value: new THREE.Vector4(...this.P.liveVis, this.P.liveNeutral, 0.02) },
       kmSheen: { value: this.P.sheen }, kmSheenRough: { value: this.P.sheenRough }, kmDebug: { value: 0 },
       kmHbStr: { value: new THREE.Vector2(...HYBRID.strand) }, kmHullPx: { value: this.P.hullPx },
       kmFringe: { value: new THREE.Vector4(this.P.fringeWidth, this.P.fringeTau, ...this.P.fringeAz) },
+      kmFringeTip: { value: new THREE.Vector2(...this.P.fringeTip) },
+      kmFar: { value: new THREE.Vector3(...this.P.far) },
     };
     this._casterGain = { value: 1 };
     const V3 = hdr.volume, hasVol = !!opts.vol && opts.vol.byteLength === V3.bytes, dims = hasVol ? V3.dims : [1, 1, 1];
@@ -593,12 +696,17 @@ export class StrandHair {
     }
     const P = this.P;
     u.kmMinPx.value = P.minPx; u.kmTipFade.value = P.tipFade; u.kmHullPx.value = P.hullPx;
+    u.kmStray.value.x = P.stray.keep;     // (r15; the excess in kmTan.w is baked at load: grid / pct / el / scale need a reload)
+    u.kmSideMinPx.value = P.sideMinPx;
     // (the hull's visibility is set by the enabled setter only: this also runs as the shadow caster's onBeforeRender, inside
     // the shadow pass, which hides the meshes it does not know, the hull among them, for all of its tiles)
     u.kmAlbedo.value.set(...P.albedo); u.kmToneSpread.value = P.toneSpread;
     u.kmAoFloor.value = P.aoFloor; u.kmAoPow.value = P.aoPow; u.kmNeutral.value = P.neutral;
+    u.kmLive.value.set(P.liveVis[0], P.liveVis[1], P.liveNeutral, 0.02);
     u.kmSheen.value = P.sheen; u.kmSheenRough.value = P.sheenRough; u.kmTauGain.value = P.tauGain;
     u.kmFringe.value.set(P.fringeWidth, P.fringeTau, P.fringeAz[0], P.fringeAz[1]);
+    u.kmFar.value.set(P.far[0], P.far[1], P.far[2]);
+    u.kmFringeTip.value.set(P.fringeTip[0], P.fringeTip[1]);
   }
 
   get enabled() { return this._enabled; }
