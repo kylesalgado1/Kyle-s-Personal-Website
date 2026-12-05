@@ -417,12 +417,11 @@ with `--uncalibrated`, capture, calibrate with `--reset`.
   - **Unseen surfaces:** surfaces the photo camera never saw get absolute occlusion, fading in with the view angle
     from the photo (12..40 deg; for Skin 28..40 deg, past the live range).
   - The face mask (above the jaw line, in front of the ears) is never shaded.
-  - **Skin** (fix pass, `SHADOWS.skin`): the neck, jaw, ears and scalp keep their built shading in the live views. The
-    relative term had lifted the photo's baked jaw shadow on the throat (a pale band, the creases brought out) and
-    changed the jaw contour's shading.
-    - Shadows show on the hair, the strands and the clothes.
-    - `skin.rel` (0..1, default 0) brings back a darkening-only neck term; that is the user's decision under the face
-      rule.
+  - **Skin** (`SHADOWS.skin`): the neck, jaw, ears and scalp may only darken in the live views (`min(1, ratio)`,
+    `skin.rel` 1). A ratio above 1 had lifted the photo's baked jaw shadow on the throat (a pale band, the creases
+    brought out); darkening only, the neck shades under the jaw as the head turns or dips.
+    - Shadows show on the hair, the strands, the clothes and the neck.
+    - `skin.rel` 0 keeps Skin exactly as built in the live views.
 - **Stills** (harnesses): `__kyle.settle(camera)` makes the hair and the shadow atlases a function of pose and view
   only. `__kyle.shadowGovernor` exposes the tier-safety state; its `fake` field (ms per frame) is for tests.
 

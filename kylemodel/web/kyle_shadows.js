@@ -21,8 +21,8 @@
 // rendered once in the rest pose. |Vc - Vr| below a dead zone counts as no change, so at rest the ratio is exactly 1 (the
 // rest stills are byte-identical) and only the CHANGE of occlusion as the head turns shows.
 // The face (Skin above the jaw line, in front of the ears) is masked to 1; Eye and Lashes are not receivers. (Fix pass:) all
-// of Skin (neck, jaw, ears, scalp) keeps its built shading in the live views too (SHADOWS.skin): shadows show on the hair,
-// the strands and the clothes; Skin takes only variant B, from SHADOWS.skin.from deg (orbit / ?inspect views).
+// of Skin (neck, jaw, ears, scalp) may only darken in the live views (SHADOWS.skin.rel, min(1, ratio)): shadows show on the
+// hair, the strands, the clothes and the neck; Skin takes variant B only from SHADOWS.skin.from deg (orbit / ?inspect views).
 //
 // Variant B (absolute occlusion on what the photo never saw): on texels the photo did not see at rest (normal turned away
 // from the photo camera, or hidden from it in a rest depth tile rendered from the photo camera with the GLB's own hair),
@@ -94,7 +94,9 @@ export const SHADOWS = {
   // relative term Skin takes, darkening only (min(1, ratio)); 0 = Skin keeps today's shading wherever the live view goes
   // (the face rule; 1 brings the neck's darkening back as the one-parameter decision). from: variant B's start (deg) in the
   // head's frame (Skin is its only variant-B material there), past the live range (head turns +-18 give ~19 deg there).
-  skin: { rel: 0, from: 28 },
+  // (final 2026-12-04) rel 1: the neck / under-jaw darkens as the head turns or dips (darken only: no pale band, no lifted
+  // creases); the face itself stays masked to 1, so forehead / eyes / nose / mouth are unchanged at every pose.
+  skin: { rel: 1, from: 28 },
 };
 
 const REGION = { face: 1, neck: 2, ear: 3, scalp: 4, fleece: 5, tee: 6, cords: 7, hair: 8, fringe: 9, eye: 10 };
