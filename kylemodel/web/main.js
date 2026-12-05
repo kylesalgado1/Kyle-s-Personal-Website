@@ -33,7 +33,7 @@
 //                   once loaded. ?noglance: Kyle does not glance at the hovered menu entry
 //   ?nostrandhair   (web port 2026-12-04) today's hair exactly (no strand_hair.js, no hybrid cut); never under ?capture unless ?strandhair; ?strandphone / ?strandfull: the 12k phone prefix / all strands
 //   ?strandhairdelay=<ms>  (web port 2026-12-04, test) the strands arrive that much later; ?strandhairfail: their download fails (today's hair stays)
-//   ?noshadows      (web port 2026-12-04) no sky shadows on Kyle (kyle_shadows.js not even loaded); never under ?capture unless ?shadows; ?shadows=high|low|off: tier (default low on phones, else high)
+//   ?noshadows      (web port 2026-12-04) no sky shadows on Kyle (kyle_shadows.js not even loaded); never under ?capture unless ?shadows; ?shadows=high|low|off: tier (default low on phones, off on software renderers, else high; off does not load the module either); a live view that stays slow after the reveal steps the shadows down high -> low -> off, then the strands to the phone prefix (polish H6, fix pass; see shadowGov), unless ?noshadowauto (a given tier keeps the shadow steps out)
 //
 // Loading (live): Kyle shows as soon as kylemodel.glb is in, lit by the environment's sky snapshot (as ?noenv)
 // on the ?noenv backdrop; when the environment GLB arrives, it warms up while Kyle's idle goes on (shaders compile
@@ -107,6 +107,10 @@ const STRANDS_ON = !params.has('nostrands') && (CAPTURE === null || params.has('
 const SHADOWS_ON = !params.has('noshadows') && (CAPTURE === null || params.has('shadows'));
 const SHADOWS_TIER = ['high', 'low', 'off'].includes(params.get('shadows')) ? params.get('shadows') : null;
 let shadows = null;
+// (fix pass) the module starts downloading with the page (it used to wait for kylemodel.glb: a round trip before Kyle's
+// first frame); ?shadows=off never loads it
+const shadowsModule = SHADOWS_ON && SHADOWS_TIER !== 'off' ? import('./kyle_shadows.js') : null;
+shadowsModule?.catch(() => {});      // (reported in setupShadows)
 const shadowCasters = new Map();     // extra casters (the strand hair): object -> { makeDepthMaterial, visible }
 /** Another shadow caster (idempotent; either order with the shadows' set-up). */
 function addShadowCaster(object, opts) {
@@ -114,47 +118,119 @@ function addShadowCaster(object, opts) {
   try { shadows?.addCaster(object, opts); } catch (err) { console.warn(`Kyle viewer: shadow caster not added (${errMsg(err)})`); }
 }
 async function setupShadows() {
+  if (!shadowsModule) return;
   try {
-    const { KyleShadows, shadowTier } = await import('./kyle_shadows.js');
-    const tier = shadowTier(renderer, SHADOWS_TIER);
+    const { KyleShadows, shadowTier } = await shadowsModule;
+    // (fix pass) a software renderer (SwiftShader, llvmpipe: blocklisted drivers, VMs) starts with the shadows off
+    const tier = SOFTWARE_GL && !SHADOWS_TIER ? 'off' : shadowTier(renderer, SHADOWS_TIER);
     if (tier === 'off') return;
     shadows = new KyleShadows({
       character, renderer, tier,
       photo: { camPos: photo.camPos, quat: baseQuat, vfov: photo.vfov, aspect: photo.width / photo.height },
+      hairCut: strands?.hb ? strands : null,       // the hybrid hair: the GLB's hair casts where it is drawn (its own cut code)
     }).install();
     for (const [object, opts] of shadowCasters) shadows.addCaster(object, opts);
-    if (strands?.hb) shadows.setHairCut(strands.hb);           // the hybrid hair: the GLB's hair casts where it is still drawn
   } catch (err) { console.warn(`Kyle viewer: shadows off (${errMsg(err)})`); shadows = null; }
+}
+/** (polish H6, fix pass) Safety for slow devices: after the reveal, a live view that stays slow (>= 75% of its frames over
+ *  `limit` ms for `window` s of frame time) steps down: the shadows high -> low -> off (fix pass: high goes straight to off
+ *  when the frames are very slow, over `veryslow` ms on average: no recompile on a device that is already struggling), then
+ *  the strand hair to its phone prefix; `grace` s after each step (new atlases). Hidden tabs are not counted; a single frame
+ *  over 100 ms is a hitch (a resumed tab, a compile) and is skipped, but `longRun` of them in a row are the steady rate (a
+ *  software renderer draws every frame that slowly) and count as slow. An explicit ?shadows=... tier keeps the shadows'
+ *  steps out (?strandfull the strands' step); ?noshadowauto turns all of it off. Harnesses: __kyle.shadowGovernor (fake: ms
+ *  per frame instead of the measured time; log: the steps). */
+const shadowGov = {
+  on: !params.has('noshadowauto'), shadowSteps: SHADOWS_TIER === null, strandStep: !params.has('strandfull'),
+  limit: 20, veryslow: 60, window: 2.0, grace: 2.0, longRun: 3, fake: null,
+  slow: 0, n: 0, sum: 0, long: 0, wait: 1.0, log: [],
+};
+function governNext() {
+  const g = shadowGov;
+  if (g.shadowSteps && shadows && shadows.enabled && shadows.tier !== 'off') return 'shadows';
+  if (g.strandStep && strandHair && strandHair.count > (strandHair.hdr.phone_prefix || strandHair.count)) return 'strands';
+  return null;
+}
+function governShadows(rawDt) {
+  const g = shadowGov;
+  if (!g.on || !governNext()) return;
+  const revealed = !LOADER?.covering && !!character && !load.swap && !load.warm && load.env !== 'loading' && load.env !== 'ready';
+  if (!revealed || document.hidden) { g.slow = g.n = g.sum = g.long = 0; return; }
+  const ms = g.fake ?? rawDt * 1000;
+  if (!(ms > 0)) return;
+  if (ms > 100) { if (++g.long < g.longRun) return; } else g.long = 0;    // a hitch, unless it keeps happening
+  if (g.wait > 0) { g.wait -= ms / 1000; return; }   // the first second after the reveal / a step: compiles, new atlases
+  g.n++; g.sum += ms; if (ms > g.limit) g.slow++;
+  if (g.sum < g.window * 1000) return;
+  const frac = g.slow / g.n, mean = g.sum / g.n;
+  g.slow = g.n = g.sum = 0;
+  if (frac < 0.75) return;
+  const what = governNext();
+  if (what === 'shadows') {
+    const from = shadows.tier, to = from === 'high' && mean < g.veryslow ? 'low' : 'off';
+    try { shadows.setTier(to); } catch (err) { console.warn(`Kyle viewer: shadows off (${errMsg(err)})`); shadows.enabled = false; shadows.tier = 'off'; }
+    g.log.push({ from, to: shadows.tier, mean: +mean.toFixed(1), slow: +frac.toFixed(2), t: +(performance.now() / 1000).toFixed(1) });
+  } else if (what === 'strands') {
+    const from = strandHair.count;
+    strandHair.setCount(strandHair.hdr.phone_prefix);
+    g.log.push({ from: `strands ${from}`, to: `strands ${strandHair.count}`, mean: +mean.toFixed(1), slow: +frac.toFixed(2), t: +(performance.now() / 1000).toFixed(1) });
+  }
+  g.wait = g.grace;
 }
 // ---- end shadows ----
 // ---- hair (web port 2026-12-04) ----
 // The hybrid hair (strand_hair.js + hair_strands.js HYBRID): today's photo hair at the front, the turntable's strands at the
 // sides and the back. Live only: ?nostrandhair (or ?capture without ?strandhair) leaves today's hair and shaders exactly.
-// The strands download in parallel with the GLB (not part of the loading screen); today's hair shows until they are in
-// and installed (after the environment's swap), then the cut ramps in over STRAND_HAIR_RAMP s (instantly while the loading
-// screen covers). A failed download leaves today's hair. Phones (coarse pointer or a small screen) and weak GPUs draw the 12k prefix.
+// The strands download once kylemodel.glb is in (fix pass: not alongside it, which slowed Kyle's first frame; not on the
+// loading screen's critical path); today's hair shows until they are in and installed (after the environment's swap), then
+// the cut ramps in over STRAND_HAIR_RAMP s, instantly while the loading screen covers: the screen waits for the install
+// (checkReveal, at most STRAND_HAIR_HOLD s, and only once the data is in). A failed download leaves today's hair. Phones
+// (coarse pointer or a small screen), weak GPUs and software renderers build and draw only the 12k prefix.
 const STRAND_HAIR_ON = !params.has('nostrandhair') && (CAPTURE === null || params.has('strandhair'));
 const STRAND_HAIR_PHONE = params.has('strandphone') || (!params.has('strandfull') && typeof matchMedia === 'function'
   && (matchMedia('(pointer: coarse)').matches || Math.min(screen?.width || 9999, screen?.height || 9999) < 600));
 const STRAND_HAIR_RAMP = 0.8;
 const STRAND_HAIR_DELAY = numParam('strandhairdelay', 0, 0, 120000);     // (tests: a late or failed download)
-const strandHairFetch = STRAND_HAIR_ON
-  ? import('./strand_hair.js').then((m) => m.StrandHair.fetch(params.has('strandhairfail') ? { url: './strands-missing/' } : {})
-    .then(async (data) => { if (STRAND_HAIR_DELAY) await delay(STRAND_HAIR_DELAY); return { m, data }; })) : null;
-strandHairFetch?.catch(() => {});      // (reported where it is used)
+const STRAND_HAIR_HOLD = 1.5;            // s the loading screen may wait for the strands' install once their data is in
+const strandHairModule = STRAND_HAIR_ON ? import('./strand_hair.js') : null;
+strandHairModule?.catch(() => {});
+let strandHairFetch = null, strandHairArrived = false;
+/** Start the strands' download (once kylemodel.glb is in). */
+function startStrandHairFetch() {
+  if (!strandHairModule || strandHairFetch) return;
+  strandHairFetch = strandHairModule.then((m) => m.StrandHair.fetch(params.has('strandhairfail') ? { url: './strands-missing/' } : {})
+    .then(async (data) => { if (STRAND_HAIR_DELAY) await delay(STRAND_HAIR_DELAY); strandHairArrived = true; return { m, data }; }));
+  strandHairFetch.catch(() => {});      // (reported where it is used)
+}
 let strandHair = null, strandHairState = STRAND_HAIR_ON ? 'loading' : 'off', strandHairReady = null;
+// (fix pass) waits checked every frame (and every 100 ms, for ?capture, which has no frame loop): the install starts in the
+// first frame its condition holds instead of up to 50 ms later
+const frameWaits = [];
+function untilFrame(cond) {
+  if (cond()) return Promise.resolve();
+  return new Promise((resolve) => {
+    const w = { cond, resolve, t: setInterval(() => { if (w.cond()) runFrameWait(w); }, 100) };
+    frameWaits.push(w);
+  });
+}
+function runFrameWait(w) { const i = frameWaits.indexOf(w); if (i >= 0) frameWaits.splice(i, 1); clearInterval(w.t); w.resolve(); }
+function runFrameWaits() { for (const w of frameWaits.slice()) if (w.cond()) runFrameWait(w); }
 const strandHairMix = { s: 0, target: 0 };
 /** Build the strands once downloaded; install them once the environment's swap is over (KyleCharacter.prepare would touch
  *  their material); the shadow pass gets them as a caster. Resolves when installed (or failed: today's hair stays). */
 async function setupStrandHair() {
   try {
     const { m, data } = await strandHairFetch;
-    const S = m.StrandHair.fromData(charGltf, data, { character, hybrid: strands.hb, breeze });
-    // a weak GPU (fewer than 4 MSAA samples or small textures: older phones / integrated parts) draws the prefix too
+    strandHairFetch = null;        // (fix pass) the raw download is not kept for the page's life
+    // a weak GPU (fewer than 4 MSAA samples or small textures: older phones / integrated parts) or a software renderer draws
+    // the prefix too; fix pass: only the prefix is built (memory, main-thread time)
     const caps = renderer.capabilities;
-    if (STRAND_HAIR_PHONE || (!params.has('strandfull') && (caps.maxSamples < 4 || caps.maxTextureSize < 8192))) S.setCount(data.hdr.phone_prefix || S.N);
+    const phone = STRAND_HAIR_PHONE || (!params.has('strandfull') && (SOFTWARE_GL || caps.maxSamples < 4 || caps.maxTextureSize < 8192));
+    const count = phone ? (data.hdr.phone_prefix || data.hdr.strands) : data.hdr.strands;
+    const S = m.StrandHair.fromData(charGltf, data, { character, hybrid: strands.hb, breeze, count });
+    S.setCount(count);
     // after the shadows' set-up (it lists the root's meshes as the GLB's: __kyle.character is set right after it)
-    while (!window.__kyle.character || load.env === 'loading' || load.env === 'ready' || load.swap?.busy || load.warm) await delay(50);
+    await untilFrame(() => !!window.__kyle.character && load.env !== 'loading' && load.env !== 'ready' && !load.swap?.busy && !load.warm);
     S.install();
     S.mesh.userData.kmDrawKey = DRAW_BASE.character + 9.5e5;     // after the character's own meshes, before the scenery
     S.material.userData.kmDrawKey = DRAW_BASE.character + 9.5e5;
@@ -164,6 +240,7 @@ async function setupStrandHair() {
     strandHairState = 'on';
     strandHairMix.target = 1;
     if (CAPTURE !== null || LOADER?.covering || !window.__kyle.ready) strandHairMix.s = 1;    // nobody sees the swap
+    else console.info?.('Kyle viewer: strand hair installed after the reveal: it ramps in');
     stepStrandHair(0);
   } catch (err) {
     console.warn(`Kyle viewer: strand hair off, today's hair stays (${errMsg(err)})`);
@@ -180,6 +257,14 @@ function stepStrandHair(dt) {
   const e = m.s * m.s * (3 - 2 * m.s);
   strands.hybrid = e;
   if (strandHair) strandHair.enabled = e > 0;
+}
+/** (polish H4) Stills: the hair (the mix at its target, the N1 lock and the view takeover for `cam`) and the shadow atlases as
+ *  a function of the current pose and view only, whatever was drawn before. Harnesses: pose, settle(cam), then render. */
+function settleStill(cam = camera) {
+  character?.root.updateMatrixWorld(true);
+  if (strandHairState === 'on') { strandHairMix.s = strandHairMix.target; stepStrandHair(0); }
+  strands?.settle?.(cam);
+  shadows?.update(true, true);
 }
 // ---- end hair ----
 // (2026-12-04) Environment realism (env_real.js + environment.js change 9): the scenery's materials graded and broken up
@@ -289,6 +374,15 @@ const renderer = new THREE.WebGLRenderer({
   antialias: true, powerPreference: 'high-performance', alpha: ALPHA, preserveDrawingBuffer: CAPTURE !== null,
 });
 renderer.info.autoReset = false;                     // ?debug counts the whole frame (scene + lens passes)
+// (web port fix pass) a software renderer (Chrome's SwiftShader, Mesa's llvmpipe / softpipe, Windows' basic render driver: a
+// blocklisted driver, a VM, no GPU): the strand hair and the shadows start at their cheapest (phone prefix, shadows off).
+// Read only when either is on (?capture alone touches nothing new).
+const SOFTWARE_GL = (STRAND_HAIR_ON || SHADOWS_ON) && (() => {
+  try {
+    const gl = renderer.getContext(), ext = gl.getExtension('WEBGL_debug_renderer_info');
+    return /swiftshader|llvmpipe|softpipe|software|basic render/i.test(String(gl.getParameter(ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER)));
+  } catch { return false; }
+})();
 renderer.setPixelRatio(pixelRatioFor());
 renderer.setSize(viewW(), viewH());
 renderer.outputColorSpace = THREE.SRGBColorSpace;
@@ -494,9 +588,19 @@ function checkStable() {
 
 /** The loading screen fades once Kyle is in and the environment is in (or failed, or off), with nothing left to warm up or
  *  swap, after REVEAL_FRAMES drawn frames of that (the environment-first path compiles in its first frame). */
-let revealFrames = 0;
+let revealFrames = 0, revealHold = 0;
+/** (fix pass) The strands' data is in but their install (after the environment's swap) or their shadow caster's program is
+ *  not: the screen waits, at most STRAND_HAIR_HOLD s from the moment everything else is ready (a late or failed download,
+ *  ?strandhairdelay / ?strandhairfail, never holds it: the data is not in). */
+function strandHairHolds() {
+  if (!strandHairReady || !strandHairArrived) return false;
+  const pending = strandHairState === 'loading' || (strandHairState === 'on' && !!shadows?.casters.some((c) => !c.ready));
+  if (!pending) return false;
+  revealHold ||= performance.now();
+  return performance.now() - revealHold < STRAND_HAIR_HOLD * 1000;
+}
 function checkReveal() {
-  const settled = !!character && !load.swap && !load.warm && load.env !== 'loading' && load.env !== 'ready';
+  const settled = !!character && !load.swap && !load.warm && load.env !== 'loading' && load.env !== 'ready' && !strandHairHolds();
   revealFrames = settled ? revealFrames + 1 : 0;
   if (revealFrames >= REVEAL_FRAMES && !renderer.getContext().isContextLost()) LOADER.done();
 }
@@ -879,6 +983,8 @@ async function capture(name) {
   camera.quaternion.copy(baseQuat);
   camera.updateMatrixWorld();
   env?.lens?.resize(1);              // a 1:1 PNG: no display upscale to compensate for
+  // (fix pass) the hair and the shadow atlases for this pose and view (only when either is on: ?capture alone stays as it was)
+  if (strandHairState === 'on' || shadows) settleStill(camera);
   renderFrame();
   const blob = await new Promise((resolve) => renderer.domElement.toBlob(resolve, 'image/png'));
   let res;
@@ -910,6 +1016,7 @@ async function start() {
     envPromise.then((e) => { setupRealism(e); load.pending = e; load.env = 'ready'; progress.env = 1; LOADER?.complete('env'); showProgress(); }, environmentFailed);
   }
   const charResult = await delay(MODEL_DELAY).then(loadCharacterGltf);
+  if (!charResult.fallback) startStrandHairFetch();      // ---- hair (web port 2026-12-04): after the GLB (fix pass) ----
   load.modelIn = true;
   progress.model = 1;
   LOADER?.complete('model');
@@ -985,6 +1092,7 @@ async function start() {
   let frames = 0, acc = 0, kyleDrawn = false;
   /** One frame of the live view: idle, camera, draw, then the environment swap / fade. */
   const frame = (dt) => {
+    if (frameWaits.length) runFrameWaits();                   // ---- hair (fix pass): the strands' install ----
     env?.update(dt);
     character.update(dt);
     breeze?.update(dt);
@@ -999,6 +1107,7 @@ async function start() {
     }
     strands?.update(dt, camera);                               // (round 12b) the left-ear lock's switch
     stepStrandHair(dt);                                        // ---- hair (web port 2026-12-04): the hybrid's mix ----
+    if (shadows) strands?.setView?.(camera);                   // (the shadow atlases cast the hair as this view draws it)
     shadows?.update();                                         // ---- shadows (web port 2026-12-04): the pose's maps if it moved ----
     renderFrame();
     if (!kyleDrawn) { kyleDrawn = true; LOADER?.kyle(); }      // the loading screen: Kyle is on screen (under it)
@@ -1024,7 +1133,9 @@ async function start() {
   window.__kyle.step = (dt = 1 / 60) => frame(Math.min(Math.max(+dt || 0, 0), 0.1));
   renderer.setAnimationLoop((now) => {
     timer.update(now);
-    frame(Math.min(timer.getDelta(), 0.1));
+    const raw = timer.getDelta();
+    frame(Math.min(raw, 0.1));
+    if (shadows || strandHair) governShadows(raw);             // ---- shadows (polish H6, fix pass): steps down when slow ----
   });
 }
 
@@ -1052,10 +1163,13 @@ window.__kyle = {
   get strandHairState() { return { state: strandHairState, mix: strandHairMix.s, phone: !!strandHair && strandHair.count < strandHair.N, count: strandHair?.count ?? null }; },
   strandHairReady: () => strandHairReady,
   setStrandHairMix: (v) => { strandHairMix.s = strandHairMix.target = Math.min(1, Math.max(0, +v || 0)); stepStrandHair(0); },   // harnesses
+  settle: (cam) => settleStill(cam),        // (polish H4) stills: hair + shadows as a function of pose and view only
   // ---- end hair ----
   get real() { return envReal; },           // (2026-12-04) env_real.js: P (params), sync(), set(on); the defocus: env.lens.setDof
   // ---- shadows (web port 2026-12-04) ----
   get shadows() { return shadows; },        // kyle_shadows.js: update(force), strength, absolute, enabled, debug, P + retune(), stats
+  shadowGovernor: shadowGov,                // (polish H6) on, limit, window, grace, fake (ms per frame), log
+  softwareGL: () => SOFTWARE_GL,            // (fix pass) the renderer string read as a software renderer
   addShadowCaster: (object, opts) => addShadowCaster(object, opts),   // { makeDepthMaterial, visible }
   // ---- end shadows ----
   get ui() { return ui; },                  // (2026-12-02) portfolio_ui.js: state, go('title' | 'menu' | 'portfolio' | ...)

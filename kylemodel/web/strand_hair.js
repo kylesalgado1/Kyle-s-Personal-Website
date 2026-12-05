@@ -30,7 +30,7 @@
 //   shadows.addCaster(S.caster, { makeDepthMaterial: () => S.makeDepthMaterial() });   // a prefix of the strands as caster
 //   S.hull.visible = false;  // the depth hull off (the lens then treats thin tips over the scenery as scenery)
 import * as THREE from 'three';
-import { GLSL_HB_W, HYBRID } from './hair_strands.js';
+import { GLSL_HB_W, GLSL_HB_LIFT, HYBRID } from './hair_strands.js';
 
 const DATA_URL = new URL('./strands/', import.meta.url);
 
@@ -47,6 +47,11 @@ export const STRAND_HAIR = {
   sheenRough: 0.35,
   tipFade: 0.12,                  // the last share of a strand thins (fewer of them reach the very tip)
   tauGain: 0.0,                   // stage A's column coverage (march through strands_vol.bin): 0 = off (opaque strands add up)
+  // (polish H2) the fringe under the view takeover (side / orbit views; never live): Cycles draws it as a dense, soft mass,
+  // ours read as a see-through comb. Front strands (|azimuth| below fringeAz[0], fading out by fringeAz[1], deg about
+  // HYBRID.centre) get fringeWidth x their width and the column coverage (the march through strands_vol.bin) with fringeTau,
+  // both x the takeover
+  fringeWidth: 2.2, fringeTau: 4.0, fringeAz: [80, 110],
   hullPx: 1.6,                    // depth hull (device px, 0 = off): see the hull below
   casterStrands: 4096,            // the shadow caster draws this prefix (wider per strand: the same coverage), 12 depth passes
 };
@@ -75,7 +80,9 @@ uniform float kmTauGain;
 #endif
 #ifdef KM_HB
 ${GLSL_HB_W}
-uniform vec2 kmHbStr;             // the strands' own levels: a point is kept where W > mix(x, y, random)
+${GLSL_HB_LIFT}
+uniform vec2 kmHbStr;
+uniform vec4 kmFringe;            // width gain, tau gain, az from, az to (deg)             // the strands' own levels: a point is kept where W > mix(x, y, random)
 #endif
 #ifdef KM_BREEZE
 KM_BREEZE_GLSL
@@ -100,6 +107,9 @@ void main() {
 #ifdef KM_BREEZE
   pd += kmBreeze( p );
 #endif
+#ifdef KM_HB
+  pd += kmHbLiftV( p );     // (polish H1) near the seam: out to the shell's surface
+#endif
   vec3 pm = (B * vec4(pd, 1.0)).xyz;
   vec4 pw = modelMatrix * vec4(pm, 1.0);
   vec4 pv = viewMatrix * pw;
@@ -112,6 +122,14 @@ void main() {
   float t = kmPt.z;
   float r = mix(kmRadius.x, kmRadius.y, pow(t, 1.5));
   float wTrue = 2.0 * r * (kmStr.y * 255.0 / 32.0) * kmWidthGain;
+  float fr = 0.0;
+#ifdef KM_HB
+  {   // (polish H2) the fringe under the takeover
+    vec3 dq = p - kmHyC.xyz;
+    fr = (1.0 - smoothstep(kmFringe.z, kmFringe.w, degrees(atan(abs(dq.x), dq.z)))) * kmHyAz.w * kmHyC.w;
+    wTrue *= 1.0 + (kmFringe.x - 1.0) * fr;
+  }
+#endif
   float pxPerM = 0.5 * kmViewH * projectionMatrix[1][1] / (ortho ? 1.0 : max(-pv.z, 1e-4));
   // this point's true width (px), thinned at the tip and by the hybrid's cut (the strand tapers into its end)
   float wPx = wTrue * pxPerM * (1.0 - smoothstep(1.0 - kmTipFade, 1.0, t) * 0.85);
@@ -125,7 +143,11 @@ void main() {
   // thinner than minPx: drawn minPx wide where its share wPx / minPx is above the strand's own level, else collapsed
   float on = step(0.002 + 0.996 * kmStr.w, wPx / drawPx);
 #if defined( KM_TAU ) && ! defined( KM_DEPTH )
-  if (kmTauGain > 0.0) {      // (stage A) the hair behind this point along the view ray carries it
+  float tauG = kmTauGain;
+#ifdef KM_HB
+  tauG = max(tauG, kmFringe.y * fr);
+#endif
+  if (tauG > 0.0) {      // (stage A) the hair behind this point along the view ray carries it
     vec3 dw = normalize(pw.xyz - cameraPosition);
     vec3 dr = normalize(transpose(mat3(modelMatrix) * mat3(B)) * dw);
     float tau = 0.0;
@@ -135,7 +157,7 @@ void main() {
       if (v.g > 0.5) break;
       tau += kmVolEnc.x * (exp(v.r * kmVolEnc.y) - 1.0) * kmVolStep;
     }
-    on = max(on, step(0.002 + 0.996 * kmStr.w, 1.0 - exp(-tau * kmTauGain)) * step(1e-6, wPx));
+    on = max(on, step(0.002 + 0.996 * kmStr.w, 1.0 - exp(-tau * tauG)) * step(1e-6, wPx));
   }
 #endif
 #ifdef KM_HULL
@@ -215,12 +237,14 @@ export class StrandHair {
     const base = opts.url ? new URL(opts.url, location.href) : DATA_URL;
     const get = (name, kind) => fetch(new URL(name, base)).then((r) => { if (!r.ok) throw new Error(name + ' ' + r.status); return r[kind](); });
     return get('strands.json', 'json').then(async (hdr) => {
-      const [bin, vol] = await Promise.all([get('strands.bin', 'arrayBuffer'), get(hdr.volume.file, 'arrayBuffer')]);
+      // (fix pass) the volume is optional: only the side-view fringe's column march reads it (a failed download keeps the hair)
+      const [bin, vol] = await Promise.all([get('strands.bin', 'arrayBuffer'), get(hdr.volume.file, 'arrayBuffer').catch(() => null)]);
       return { hdr, bin, vol };
     });
   }
 
-  /** Build the mesh from fetched data (not added yet). */
+  /** Build the mesh from fetched data (not added yet). opts.count: build only that prefix of the strands (a phone's draw
+   *  count: memory and main-thread time; setCount can then go no higher). */
   static fromData(gltf, data, opts = {}) {
     return new StrandHair(gltf, data.hdr, data.bin, { ...opts, vol: data.vol });
   }
@@ -238,21 +262,23 @@ export class StrandHair {
     this.debug = 0;
     this.enabled = true;
     const N = hdr.strands, NP = hdr.points_per_strand, NPT = N * NP;
+    // (fix pass) only the strands that will be drawn (the export order makes any prefix spatially even)
+    const NB = Math.max(1, Math.min(N, Math.round(opts.count) || N)), NBT = NB * NP;
     if (bin.byteLength !== hdr.bytes) throw new Error(`strands.bin is ${bin.byteLength} B, header says ${hdr.bytes}`);
     let off = 0;
     const take = (Type, n) => { const a = new Type(bin, off, n); off += n * Type.BYTES_PER_ELEMENT; return a; };
     const pos = take(Uint16Array, NPT * 3), ao = take(Uint8Array, NPT), wn = take(Uint8Array, NPT);
     const tone = take(Uint8Array, N), width = take(Uint8Array, N);
-    this.N = N; this.NP = NP;
+    this.N = N; this.NP = NP; this.built = NB;
     // two vertices per point (the ribbon's sides)
-    const V = NPT * 2;
+    const V = NBT * 2;
     const vpos = new Uint16Array(V * 3), vtan = new Int8Array(V * 4), vpt = new Uint8Array(V * 4), vstr = new Uint8Array(V * 4);
     const lo = hdr.bbox[0], hi = hdr.bbox[1], size = [hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]];
     const P = (i, c) => lo[c] + (pos[i * 3 + c] / 65535) * size[c];
     let rnd = 0x9e3779b9;
     const rand = () => { rnd ^= rnd << 13; rnd ^= rnd >>> 17; rnd ^= rnd << 5; return (rnd >>> 0) / 4294967296; };
-    this.lengths = new Float32Array(N);
-    for (let s = 0; s < N; s++) {
+    this.lengths = new Float32Array(NB);
+    for (let s = 0; s < NB; s++) {
       const r8 = Math.floor(rand() * 255), c8 = Math.floor(rand() * 255);
       let L = 0;
       for (let j = 0; j < NP; j++) {
@@ -272,9 +298,9 @@ export class StrandHair {
       }
       this.lengths[s] = L;
     }
-    const idx = new Uint32Array(N * (NP - 1) * 6);
+    const idx = new Uint32Array(NB * (NP - 1) * 6);
     let k = 0;
-    for (let s = 0; s < N; s++) {
+    for (let s = 0; s < NB; s++) {
       for (let j = 0; j < NP - 1; j++) {
         const v0 = (s * NP + j) * 2;
         idx[k++] = v0; idx[k++] = v0 + 1; idx[k++] = v0 + 2;
@@ -287,6 +313,8 @@ export class StrandHair {
     g.setAttribute('kmPt', new THREE.BufferAttribute(vpt, 4, true));
     g.setAttribute('kmStr', new THREE.BufferAttribute(vstr, 4, true));
     g.setIndex(new THREE.BufferAttribute(idx, 1));
+    // (fix pass) the JS copies go once they are on the GPU (nothing reads them back; the geometry is never updated)
+    for (const a of [...Object.values(g.attributes), g.index]) a.onUpload(function () { this.array = null; });
     const c = new THREE.Vector3((lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2, (lo[2] + hi[2]) / 2);
     g.boundingSphere = new THREE.Sphere(c, 0.5 * Math.hypot(...size) + 0.05);
     g.boundingBox = new THREE.Box3(new THREE.Vector3(...lo), new THREE.Vector3(...hi));
@@ -303,11 +331,12 @@ export class StrandHair {
       kmAoFloor: { value: this.P.aoFloor }, kmAoPow: { value: this.P.aoPow }, kmNeutral: { value: this.P.neutral },
       kmSheen: { value: this.P.sheen }, kmSheenRough: { value: this.P.sheenRough }, kmDebug: { value: 0 },
       kmHbStr: { value: new THREE.Vector2(...HYBRID.strand) }, kmHullPx: { value: this.P.hullPx },
+      kmFringe: { value: new THREE.Vector4(this.P.fringeWidth, this.P.fringeTau, ...this.P.fringeAz) },
     };
     this._casterGain = { value: 1 };
-    const V3 = hdr.volume, dims = V3.dims;
-    if (!opts.vol || opts.vol.byteLength !== V3.bytes) throw new Error('strands_vol.bin size');
-    const vt = new THREE.Data3DTexture(new Uint8Array(opts.vol), dims[0], dims[1], dims[2]);
+    const V3 = hdr.volume, hasVol = !!opts.vol && opts.vol.byteLength === V3.bytes, dims = hasVol ? V3.dims : [1, 1, 1];
+    if (!hasVol) { console.warn('strand hair: no strands_vol.bin (the side-view fringe is drawn without its column coverage)'); this.P.fringeTau = 0; this.P.tauGain = 0; }
+    const vt = new THREE.Data3DTexture(hasVol ? new Uint8Array(opts.vol) : new Uint8Array(2), dims[0], dims[1], dims[2]);
     vt.format = THREE.RGFormat; vt.type = THREE.UnsignedByteType;
     vt.minFilter = vt.magFilter = THREE.LinearFilter; vt.unpackAlignment = 1;
     vt.wrapS = vt.wrapT = vt.wrapR = THREE.ClampToEdgeWrapping;
@@ -326,6 +355,10 @@ export class StrandHair {
     if (opts.breeze?.hairShader) {
       this.breeze = opts.breeze.hairShader();
       Object.assign(this.uniforms, this.breeze.uniforms);
+    }
+    if (this.hybrid?.kmHbEnv?.shell) {
+      // (all strands: the field is the same whatever prefix is built)
+      try { this.liftMap(P, NPT); } catch (err) { console.warn(`strand hair: no lift map (${err.message})`); }
     }
     this.material = this._material(0);
     this.mesh = new THREE.Mesh(g, this.material);
@@ -348,15 +381,67 @@ export class StrandHair {
     this.hull.name = 'KM_WebStrandsHull';
     this.hull.frustumCulled = false;
     this.hull.renderOrder = 1e9;
-    this.count = N;
+    this.count = NB;
+    if (NB < N) this.uniforms.kmWidthGain.value = N / NB;
     this._vp = new THREE.Vector4();
+  }
+
+  /** (polish H1) The lift field near the seam (hair_strands.js GLSL_HB_LIFT, HYBRID.lift): per (azimuth, elevation) bin of the
+   *  shell's envelope (hair_strands.js _envelope: the shell the hybrid keeps), shell radius - margin - the strands' outer
+   *  radius there (their L.pct percentile), >= 0; spread past the shell's edge by a normalised convolution (azimuth wraps).
+   *  Every strand point in a bin moves out by the same amount: the hair keeps its layers (and its baked visibility). */
+  liftMap(P, npts) {
+    const hb = this.hybrid, E = hb.kmHbEnv.shell, { NA, NE, R } = E, c = E.centre, L = HYBRID.lift;
+    const bins = Array.from({ length: NA * NE }, () => []);
+    for (let i = 0; i < npts; i++) {
+      const x = P(i, 0) - c[0], y = P(i, 1) - c[1], z = P(i, 2) - c[2], r = Math.hypot(x, y, z);
+      const az = Math.atan2(x, z) * 180 / Math.PI, el = Math.asin(Math.max(-1, Math.min(1, y / r))) * 180 / Math.PI;
+      const ia = Math.min(NA - 1, Math.floor((az + 180) / 5)), ie = Math.floor((el + 60) / 5);
+      if (ie >= 0 && ie < NE) bins[ie * NA + ia].push(r);
+    }
+    let num = new Float32Array(NA * NE), den = new Float32Array(NA * NE);
+    for (let i = 0; i < NA * NE; i++) {
+      if (!(R[i] > 0)) continue;
+      const b = bins[i];
+      let lift = 0;
+      if (b.length >= 8) { b.sort((u, v) => u - v); lift = Math.max(0, R[i] - L.margin - b[Math.floor(L.pct * (b.length - 1))]); }
+      num[i] = Math.min(lift, L.max); den[i] = 1;
+    }
+    const own = Float32Array.from(num), has = Float32Array.from(den);
+    for (let it = 0; it < L.passes; it++) {
+      for (const [dx, dy] of [[1, 0], [0, 1]]) {
+        const n2 = new Float32Array(NA * NE), d2 = new Float32Array(NA * NE);
+        for (let y = 0; y < NE; y++) for (let x = 0; x < NA; x++) {
+          let sn = 0, sd = 0;
+          for (const [o, w] of [[-1, 0.25], [0, 0.5], [1, 0.25]]) {
+            const xx = (x + dx * o + NA) % NA, yy = y + dy * o;
+            if (yy < 0 || yy >= NE) continue;
+            sn += w * num[yy * NA + xx]; sd += w * den[yy * NA + xx];
+          }
+          n2[y * NA + x] = sn; d2[y * NA + x] = sd;
+        }
+        num = n2; den = d2;
+      }
+    }
+    // never more than a bin's own lift (the spread mixes in larger neighbours: strands would stand out of the kept shell)
+    for (let i = 0; i < NA * NE; i++) if (has[i] && den[i] > 0 && num[i] / den[i] > own[i]) num[i] = own[i] * den[i];
+    const data = new Uint16Array(NA * NE * 2);
+    for (let i = 0; i < NA * NE; i++) { data[i * 2] = THREE.DataUtils.toHalfFloat(num[i]); data[i * 2 + 1] = THREE.DataUtils.toHalfFloat(den[i]); }
+    const tex = new THREE.DataTexture(data, NA, NE, THREE.RGFormat, THREE.HalfFloatType);
+    tex.wrapS = THREE.RepeatWrapping; tex.wrapT = THREE.ClampToEdgeWrapping;
+    tex.minFilter = tex.magFilter = THREE.LinearFilter;
+    tex.needsUpdate = true;
+    hb.kmHbEnv.value?.dispose?.();
+    hb.kmHbEnv.value = tex;
+    hb.kmHbLiftOn.value = L.on;
+    this.lift = { NA, NE, num, den };
   }
 
   _defines(extra = {}) {
     const d = { ...extra };
     if (this.hybrid) d.KM_HB = '';
     if (this.breeze) d.KM_BREEZE = '';
-    if (this.P.tauGain > 0) d.KM_TAU = '';
+    if (this.P.tauGain > 0 || (this.hybrid && this.P.fringeTau > 0)) d.KM_TAU = '';
     return d;
   }
 
@@ -466,7 +551,7 @@ export class StrandHair {
   }
 
   setCount(n) {
-    this.count = Math.max(1, Math.min(this.N, Math.round(n)));
+    this.count = Math.max(1, Math.min(this.built, Math.round(n)));
     this.geometry.setDrawRange(0, this.count * this.indexPerStrand);
     this.uniforms.kmWidthGain.value = this.N / this.count;
     this._casterRange();
@@ -513,6 +598,7 @@ export class StrandHair {
     u.kmAlbedo.value.set(...P.albedo); u.kmToneSpread.value = P.toneSpread;
     u.kmAoFloor.value = P.aoFloor; u.kmAoPow.value = P.aoPow; u.kmNeutral.value = P.neutral;
     u.kmSheen.value = P.sheen; u.kmSheenRough.value = P.sheenRough; u.kmTauGain.value = P.tauGain;
+    u.kmFringe.value.set(P.fringeWidth, P.fringeTau, P.fringeAz[0], P.fringeAz[1]);
   }
 
   get enabled() { return this._enabled; }

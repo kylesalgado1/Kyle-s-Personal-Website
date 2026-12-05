@@ -90,14 +90,29 @@ export const HYBRID = {
   // frame; the live view stays below ~live deg: head turns +-18 deg, sway, the look target) the strands take over the front
   // too (the shell's front is a sheet, seen from the side a flat flap), fully from view[1] deg (?inspect, orbit stills)
   view: [28, 40],
+  // (polish 2026-12-04, H1) the side seam. back: the side ramp's half width behind az (deg; in front it stays `width`).
+  // seam (fix pass 2026-12-04: was one hysteresis switch for both ears at 2.9 / 3.4 deg, which the idle sway and the
+  // pointer look-around crossed all the time: both ear tops snapped): per side and stateless. The ear zone of the side
+  // turned toward the camera (at 12-18 deg the shell there breaks into shards / a dark block over that ear) dissolves into
+  // the strands by smoothstep(ramp, yaw) of the view's yaw in the head's frame (deg; pitch does not drive it); the other
+  // side's ear zone stays the photo's (opening it put a skin knob and a bristle tuft at that temple / ear front).
+  // At rest and in the look-around (+-6 deg + sway) both stay the photo's.
+  back: 20,
+  seam: { ramp: [8, 14], earShare: 1.0 },
+  // lift: the strands under and just behind the shell's kept sides / top are pushed out to the shell's outer surface (an
+  // azimuth x elevation envelope of the opaque shell texels the hybrid keeps, built at install, spread a little past its
+  // edge) less margin (m) less the strands' outer radius there (pct percentile), at most max (m); none in front (ramps in over az + az[0] .. az + az[1], deg about the side's az:
+  // the fringe's strand ends in the shell's alpha must not show through); off under the view takeover
+  lift: { margin: 0.003, max: 0.035, az: [-14, -4], cover: [0.04, 0.35], passes: 4, pct: 0.99, on: 1 },
   // the head texture's painted hair (the photo's fringe strokes on the forehead, the smudges at the temples beside the eyes):
   // under the view takeover only (the shell covers them in every live view), a texel darker than the brightest of its
   // ring neighbours (radius ring[0], ring[1] in UV) is lifted toward it inside these zones (rest model space, mirrored in x)
   skin: {
-    temple: { c: [0.066, 1.672, 0.058], r: [0.022, 0.034, 0.030] },
+    temple: { c: [0.066, 1.668, 0.054], r: [0.028, 0.044, 0.040] },   // (polish H3: was c y 1.672 z 0.058, r 22/34/30 mm)
     foreheadY: [1.684, 1.694], foreheadZ: [0.030, 0.050],
     brow: { c: [0.032, 1.686, 0.086], r: [0.032, 0.010, 0.022] },   // kept (the eyebrows are dark too)
-    ring: [0.012, 0.024], ratio: [0.92, 0.72],                     // lifted fully below ratio[1] x the ring's brightest
+    ring: [0.012, 0.024, 0.045], ratio: [0.92, 0.72],              // lifted fully below ratio[1] x the rings' brightest
+                                                                   // (polish H3: + the 0.045 ring, for the wide forehead strokes)
   },
 };
 // the weight (rest model space); kmHyC.w is the mix
@@ -107,31 +122,93 @@ uniform vec4 kmHyAz;     // x: Kyle's right az (deg), y: his left, z: the ramp's
 uniform vec4 kmHbTop;    // y from, y full (m), the front / back plane's z (rel.), its ramp's half width (m)
 uniform vec4 kmHbEarC;   // the ear (mirrored), w: inflate
 uniform vec4 kmHbEarR;
+uniform vec4 kmHySeam;   // x: Kyle's right ear zone open (0 the photo's, 1 strands), y: the ear zone's share, z: the side ramp's back half width (deg), w: his left
 float kmHbW( vec3 r ) {
   vec3 d = r - kmHyC.xyz;
   float az = degrees( atan( abs( d.x ), d.z ) );
   float a0 = mix( kmHyAz.x, kmHyAz.y, smoothstep( -0.01, 0.01, d.x ) );
-  float side = smoothstep( a0 - kmHyAz.z, a0 + kmHyAz.z, az );
+  float side = smoothstep( a0 - ( az < a0 ? kmHyAz.z : kmHySeam.z ), a0 + ( az < a0 ? kmHyAz.z : kmHySeam.z ), az );
   float back = 1.0 - smoothstep( kmHbTop.z - kmHbTop.w, kmHbTop.z + kmHbTop.w, d.z );
   float w = mix( side, back, smoothstep( kmHbTop.x, kmHbTop.y, r.y ) );
   float ear = length( ( vec3( abs( r.x ), r.yz ) - kmHbEarC.xyz ) / ( kmHbEarR.xyz * kmHbEarC.w ) );
-  w *= smoothstep( 0.85, 1.0, ear );
+  w *= mix( smoothstep( 0.85, 1.0, ear ), 1.0, ( d.x < 0.0 ? kmHySeam.x : kmHySeam.w ) * kmHySeam.y );
   return max( w, kmHyAz.w ) * kmHyC.w;
 }
 `;
-/** The hybrid's shared uniforms (one set: the shell, cards, cap and the strands read the same objects). kmHbC / kmHbAz: the
- *  same two objects under the names kyle_shadows.js setHairCut(hb) reads; the shaders use kmHyC / kmHyAz, because that
- *  module's patch of the hair materials assigns its own (per-update, quantised) copies under kmHbC / kmHbAz, which would
- *  otherwise replace these in the shell's program (the cut then lagged the mix and the takeover by a shadow update). */
+// (polish 2026-12-04) the shell's ragged edge, shared by the drawn shell and the shadow pass's shell depth (one place): E > 0
+// is cut. fa: the pixel footprint across the strands (m) for the finer octave's fade (0: full detail, e.g. the depth pass).
+// Needs GLSL_HB_W before it.
+export const GLSL_HB_EDGE = /* glsl */`
+uniform vec4 kmHbCut;    // shell level range (x, y), cards level, cap level
+uniform vec4 kmHbRag;    // lock groups: width, length; finer: width, length (m)
+uniform vec4 kmHbHead;   // the strand frame: centre x, z, radius, centre y (STRANDS.head)
+float kmHbHash( vec2 p ) { vec3 q = fract( vec3( p.xyx ) * 0.1031 ); q += dot( q, q.yzx + 33.33 ); return fract( ( q.x + q.y ) * q.z ); }
+float kmHbNoise( vec2 p ) {
+  vec2 i = floor( p ), f = fract( p ); f = f * f * ( 3.0 - 2.0 * f );
+  return mix( mix( kmHbHash( i ), kmHbHash( i + vec2( 1.0, 0.0 ) ), f.x ), mix( kmHbHash( i + vec2( 0.0, 1.0 ) ), kmHbHash( i + vec2( 1.0, 1.0 ) ), f.x ), f.y );
+}
+vec2 kmHbSpace( vec3 r ) {
+  vec3 d = r - vec3( kmHbHead.x, kmHbHead.w, kmHbHead.y );
+  return vec2( atan( d.x, d.z ), -acos( clamp( d.y / max( length( d ), 1e-5 ), -1.0, 1.0 ) ) ) * kmHbHead.z;
+}
+float kmHbShellE( vec3 r, float w, float fa ) {
+  vec2 s = kmHbSpace( r );
+  float g = 0.75 * kmHbNoise( vec2( s.x / kmHbRag.x, s.y / kmHbRag.y ) + vec2( 13.0, 71.0 ) )
+          + 0.25 * ( fa > 0.0 ? mix( 0.5, kmHbNoise( vec2( s.x / kmHbRag.z, s.y / kmHbRag.w ) + vec2( 3.0, 29.0 ) ), smoothstep( 1.5, 3.0, kmHbRag.z / fa ) )
+                              : kmHbNoise( vec2( s.x / kmHbRag.z, s.y / kmHbRag.w ) + vec2( 3.0, 29.0 ) ) );
+  return w - mix( kmHbCut.x, kmHbCut.y, g );
+}
+`;
+/** The hybrid's shared uniforms (one set: the shell, cards, cap, the strands and the shadow pass's hair depth materials read
+ *  the same objects; kyle_shadows.js setHairCut(hs) uses hs.patchDepth). */
 export function hybridUniforms(P = HYBRID) {
   const C = { value: new THREE.Vector4(...P.centre, 0) }, Az = { value: new THREE.Vector4(P.az[0], P.az[1], P.width, 0) };
   return {
-    kmHyC: C, kmHyAz: Az, kmHbC: C, kmHbAz: Az,
+    kmHyC: C, kmHyAz: Az,
     kmHbTop: { value: new THREE.Vector4(...P.top) },
     kmHbEarC: { value: new THREE.Vector4(...P.ear.c, P.ear.inflate) }, kmHbEarR: { value: new THREE.Vector4(...P.ear.r, 0) },
     kmHbCut: { value: new THREE.Vector4(P.shell[0], P.shell[1], P.cards, P.cap) },
     kmHbRag: { value: new THREE.Vector4(...P.rag) },
+    kmHbHead: { value: new THREE.Vector4(STRANDS.head.cx, STRANDS.head.cz, STRANDS.head.r, STRANDS.head.cy) },
+    kmHySeam: { value: new THREE.Vector4(0, P.seam.earShare, P.back, 0) },
+    kmHbEnv: { value: null },                       // the shell's envelope (HairStrands._envelope), RG: R x cover, cover
+    kmHbLift: { value: new THREE.Vector4(P.lift.margin, P.lift.max, P.lift.az[0], P.lift.az[1]) },
+    kmHbLift2: { value: new THREE.Vector4(P.lift.cover[0], P.lift.cover[1], 0, 0) },
+    kmHbLiftOn: { value: 0 },                       // P.lift.on once the envelope is built
   };
+}
+// (polish H1) the strands' lift to the shell's envelope near the seam (strand_hair.js; GLSL_HB_W before it): rest-space offset
+export const GLSL_HB_LIFT = /* glsl */`
+uniform sampler2D kmHbEnv;     // RG: lift (m) x cover, cover (strand_hair.js liftMap)
+uniform vec4 kmHbLift;
+uniform vec4 kmHbLift2;
+uniform float kmHbLiftOn;
+vec3 kmHbLiftV( vec3 p ) {
+  if ( kmHbLiftOn <= 0.0 ) return vec3( 0.0 );
+  vec3 d = p - kmHyC.xyz;
+  float r = max( length( d ), 1e-5 );
+  float az = degrees( atan( d.x, d.z ) ), el = degrees( asin( clamp( d.y / r, -1.0, 1.0 ) ) );
+  vec2 e = texture( kmHbEnv, vec2( ( az + 180.0 ) / 360.0, ( el + 60.0 ) / 150.0 ) ).rg;
+  float gap = clamp( e.x / max( e.y, 1e-4 ), 0.0, kmHbLift.y ) * smoothstep( kmHbLift2.x, kmHbLift2.y, e.y );
+  float a0 = mix( kmHyAz.x, kmHyAz.y, smoothstep( -0.01, 0.01, d.x ) );
+  float wl = smoothstep( a0 + kmHbLift.z, a0 + kmHbLift.w, abs( az ) );
+  return d / r * gap * wl * ( 1.0 - kmHyAz.w ) * kmHyC.w * kmHbLiftOn;
+}
+`;
+
+/** The hybrid's weight W (GLSL_HB_W) on the CPU at mix 1, no view takeover, the seam switch on: rest model space. */
+export function hbWeight(r, P = HYBRID) {
+  const ss = (a, b, x) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
+  const dx = r.x - P.centre[0], dz = r.z - P.centre[2];
+  const az = Math.atan2(Math.abs(dx), dz) * 180 / Math.PI;
+  const a0 = P.az[0] + (P.az[1] - P.az[0]) * ss(-0.01, 0.01, dx), h = az < a0 ? P.width : P.back;
+  const side = ss(a0 - h, a0 + h, az);
+  const back = 1 - ss(P.top[2] - P.top[3], P.top[2] + P.top[3], dz);
+  let w = side + (back - side) * ss(P.top[0], P.top[1], r.y);
+  const e = P.ear, I = e.inflate;
+  const ear = Math.hypot((Math.abs(r.x) - e.c[0]) / (e.r[0] * I), (r.y - e.c[1]) / (e.r[1] * I), (r.z - e.c[2]) / (e.r[2] * I));
+  w *= ss(0.85, 1, ear) + (1 - ss(0.85, 1, ear)) * P.seam.earShare;
+  return w;
 }
 
 export const STRANDS = {
@@ -354,12 +431,9 @@ if ( kmHsOn > 0.5 ) {
 const GLSL_F_HB = /* glsl */`
 if ( kmHyC.w > 0.0 ) {
   float kmHbw = kmHbW( vKmHsRest );
-  vec2 kmHbS = kmHsSpace( vKmHsRest );
   // two octaves of lock groups; the finer one fades out below ~2 px across (no pixel noise on the edge)
-  float kmHbFa = max( fwidth( kmHbS.x ), 1e-7 );
-  float kmHbG = 0.75 * kmHsNoise( vec2( kmHbS.x / kmHbRag.x, kmHbS.y / kmHbRag.y ) + vec2( 13.0, 71.0 ) )
-              + 0.25 * mix( 0.5, kmHsNoise( vec2( kmHbS.x / kmHbRag.z, kmHbS.y / kmHbRag.w ) + vec2( 3.0, 29.0 ) ), smoothstep( 1.5, 3.0, kmHbRag.z / kmHbFa ) );
-  float kmHbE = kmHbw - mix( kmHbCut.x, kmHbCut.y, kmHbG );
+  float kmHbFa = max( fwidth( kmHbSpace( vKmHsRest ).x ), 1e-7 );
+  float kmHbE = kmHbShellE( vKmHsRest, kmHbw, kmHbFa );
   float kmHbFw = max( fwidth( kmHbE ), 1e-4 );
   float kmHbKeep = kmHbw > 0.0 ? 1.0 - smoothstep( -kmHbFw, kmHbFw, kmHbE ) : 1.0;
   diffuseColor.a *= kmHbKeep;
@@ -382,6 +456,7 @@ uniform vec4 kmHySkTR;     // its radii, w: forehead y full
 uniform vec4 kmHySkB;      // brow ellipsoid centre, w: forehead z from
 uniform vec4 kmHySkBR;     // its radii, w: forehead z full
 uniform vec4 kmHySkP;      // ring radii (UV), ratio full, ratio none
+uniform vec4 kmHySkP2;     // x: the third ring's radius (UV)
 `;
 const GLSL_HB_SKIN = /* glsl */`
 #ifdef USE_MAP
@@ -396,9 +471,9 @@ const GLSL_HB_SKIN = /* glsl */`
     if ( kz > 0.0 ) {
       vec3 klw = vec3( 0.2126, 0.7152, 0.0722 );
       vec3 kbest = sampledDiffuseColor.rgb; float kLb = dot( kbest, klw );
-      for ( int i = 0; i < 16; i ++ ) {
-        float kang = float( i ) * 0.3926991 + ( i >= 8 ? 0.19634954 : 0.0 );
-        vec2 ko = vec2( cos( kang ), sin( kang ) ) * ( i >= 8 ? kmHySkP.y : kmHySkP.x );
+      for ( int i = 0; i < 24; i ++ ) {
+        float kang = float( i ) * 0.3926991 + ( i >= 8 && i < 16 ? 0.19634954 : 0.0 ) + ( i >= 16 ? 0.0981748 : 0.0 );
+        vec2 ko = vec2( cos( kang ), sin( kang ) ) * ( i >= 16 ? kmHySkP2.x : i >= 8 ? kmHySkP.y : kmHySkP.x );
         vec3 kc = texture2D( map, vMapUv + ko ).rgb; float kL = dot( kc, klw );
         if ( kL > kLb ) { kbest = kc; kLb = kL; }
       }
@@ -519,7 +594,7 @@ export class HairStrands {
     this.lock = lock;
     // (web port, the hybrid) the view takeover's vertex: the shell's vertex nearest the fringe's front, and a point 1 cm
     // from it toward the photo's camera
-    this.viewRep = null; this.viewS = -1; this.theta = 0;
+    this.viewRep = null; this.viewS = -1; this.theta = 0; this.seamS = null; this.seamYaw = 0;
     if (this.hb && this.mesh && photoCam) {
       const pos = this.mesh.geometry.attributes.position, d = this.deq, q = new THREE.Vector3(), want = new THREE.Vector3(0.006, 1.70, 0.10);
       let best = Infinity, rep = -1;
@@ -533,6 +608,50 @@ export class HairStrands {
       const p1 = this.u.kmHsPhotoCam.value.clone().sub(rest).normalize().multiplyScalar(0.01 / d.w).add(p0);
       this.viewRep = { i: rep, p0, p1, a: new THREE.Vector3(), b: new THREE.Vector3(), c: new THREE.Vector3(), mm: best * 1000 };
     }
+    this._seam = null;
+    if (this.hb && this.mesh) {
+      try { this._envelope(); } catch (err) { console.warn(`HairStrands: no shell envelope (${err.message}): the strands are not lifted`); }
+    }
+  }
+
+  /** (polish H1) The shell's outer envelope about HYBRID.centre: per (azimuth, elevation) bin (5 deg; az -180..180, el
+   *  -60..90) the largest radius of its opaque texels the hybrid keeps (alpha >= 0.5 at 10 points on every triangle; W below
+   *  HYBRID.shell[1] at mix 1, no takeover, seam on). strand_hair.js liftMap makes the lift field from it (GLSL_HB_LIFT). */
+  _envelope() {
+    const m = this.mesh, g = m.geometry, pos = g.attributes.position, uv = g.attributes.uv, img = m.material?.map?.image;
+    if (!uv || !img) throw new Error('no uv / map');
+    const S = 256, cv = typeof OffscreenCanvas === 'function' ? new OffscreenCanvas(S, S) : Object.assign(document.createElement('canvas'), { width: S, height: S });
+    const cx = cv.getContext('2d', { willReadFrequently: true });
+    cx.drawImage(img, 0, 0, S, S);
+    const A = cx.getImageData(0, 0, S, S).data, flipY = m.material.map.flipY;
+    const NA = 72, NE = 30, R = new Float32Array(NA * NE), d = this.deq, c = HYBRID.centre;
+    const idx = g.index ? g.index.array : null, nt = idx ? idx.length / 3 : pos.count / 3;
+    const P = [new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3()], U = [new THREE.Vector2(), new THREE.Vector2(), new THREE.Vector2()];
+    const q = new THREE.Vector3(), t = new THREE.Vector2();
+    const B = [[1, 0, 0], [0, 1, 0], [0, 0, 1], [1 / 3, 1 / 3, 1 / 3], [0.5, 0.5, 0], [0, 0.5, 0.5], [0.5, 0, 0.5], [2 / 3, 1 / 6, 1 / 6], [1 / 6, 2 / 3, 1 / 6], [1 / 6, 1 / 6, 2 / 3]];
+    for (let f = 0; f < nt; f++) {
+      for (let k = 0; k < 3; k++) {
+        const i = idx ? idx[f * 3 + k] : f * 3 + k;
+        P[k].fromBufferAttribute(pos, i).multiplyScalar(d.w); P[k].x += d.x; P[k].y += d.y; P[k].z += d.z;
+        U[k].fromBufferAttribute(uv, i);
+      }
+      for (const [a, b, e] of B) {
+        t.set(U[0].x * a + U[1].x * b + U[2].x * e, U[0].y * a + U[1].y * b + U[2].y * e);
+        const px = Math.min(S - 1, Math.max(0, Math.floor((t.x - Math.floor(t.x)) * S)));
+        const tv = t.y - Math.floor(t.y), py = Math.min(S - 1, Math.max(0, Math.floor((flipY ? 1 - tv : tv) * S)));
+        if (A[(py * S + px) * 4 + 3] < 128) continue;
+        q.set(P[0].x * a + P[1].x * b + P[2].x * e, P[0].y * a + P[1].y * b + P[2].y * e, P[0].z * a + P[1].z * b + P[2].z * e);
+        if (hbWeight(q) >= HYBRID.shell[1]) continue;      // only the shell the hybrid keeps (mix 1, no takeover, turned)
+        q.set(P[0].x * a + P[1].x * b + P[2].x * e - c[0], P[0].y * a + P[1].y * b + P[2].y * e - c[1], P[0].z * a + P[1].z * b + P[2].z * e - c[2]);
+        const r = q.length(), az = Math.atan2(q.x, q.z) * 180 / Math.PI, el = Math.asin(Math.max(-1, Math.min(1, q.y / r))) * 180 / Math.PI;
+        const ia = Math.min(NA - 1, Math.floor((az + 180) / 5)), ie = Math.floor((el + 60) / 5);
+        if (ie < 0 || ie >= NE) continue;
+        if (r > R[ie * NA + ia]) R[ie * NA + ia] = r;
+      }
+    }
+    // the strands (strand_hair.js liftMap) turn this into the lift field (their own outer envelope against it)
+    this.envelope = { NA, NE, R, centre: c.slice() };
+    this.hb.kmHbEnv.shell = this.envelope;
   }
 
   get enabled() { return this.u.kmHsOn.value > 0.5; }
@@ -550,6 +669,7 @@ export class HairStrands {
   /** (N1) Each frame, after the pose and the camera: the lock's switch (see STRANDS.lock). The bones' world matrices are
    *  the last drawn frame's (a frame late: the switch has a margin of half a degree). */
   update(dt, camera) {
+    this._seamStep(camera);
     const R = this.lockRep;
     if (!R || !this.lockAuto || !this.lock || !camera) return;
     const th = this.lockTheta(camera.getWorldPosition(R.c)), [off, on] = this.P.lock.flip;
@@ -561,6 +681,40 @@ export class HairStrands {
     this.lockS = k.s;
   }
 
+  /** (fix pass) The seam (HYBRID.seam): a function of the view only (no state, no ease). The view's yaw in the head's frame
+   *  (deg, signed: + = the camera toward Kyle's left of the photo's ray at the fringe) opens the ear zone on the side turned
+   *  toward the camera: his left (kmHySeam.w) for + yaw, his right (kmHySeam.x) for - yaw. */
+  _seamStep(camera) {
+    if (!this.hb || !this.viewRep || !camera) return;
+    if (Array.isArray(this.seamS)) { this.hb.kmHySeam.value.x = this.seamS[0]; this.hb.kmHySeam.value.w = this.seamS[1]; return; }   // (tests) set
+    const y = this.viewYaw(camera), [a, b] = HYBRID.seam.ramp;
+    const ss = (x) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
+    this.seamYaw = y;
+    this.hb.kmHySeam.value.x = ss(-y);
+    this.hb.kmHySeam.value.w = ss(y);
+  }
+
+  /** (fix pass) The view's signed yaw (deg) at the fringe in the head's frame: the angle about the head's vertical axis
+   *  between the photo's ray (skinned with the head) and the ray to the camera; + = the camera on Kyle's left (+x). */
+  viewYaw(camera) {
+    const R = this.viewRep, m = this.mesh;
+    if (!R) return 0;
+    if (!R.px) {        // the head's +x and +y (model) at the rep vertex, as rest-space offsets of 1 cm
+      const s = 0.01 / this.deq.w;
+      R.px = R.p0.clone().add(new THREE.Vector3(s, 0, 0)); R.py = R.p0.clone().add(new THREE.Vector3(0, s, 0));
+      R.e = [new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3()];
+    }
+    const [a, x, yv, ray, v] = R.e;
+    m.applyBoneTransform(R.i, a.copy(R.p0)).applyMatrix4(m.matrixWorld);
+    m.applyBoneTransform(R.i, x.copy(R.px)).applyMatrix4(m.matrixWorld).sub(a).normalize();
+    m.applyBoneTransform(R.i, yv.copy(R.py)).applyMatrix4(m.matrixWorld).sub(a).normalize();
+    m.applyBoneTransform(R.i, ray.copy(R.p1)).applyMatrix4(m.matrixWorld).sub(a).normalize();
+    camera.getWorldPosition(v).sub(a).normalize();
+    // both rays in the head's horizontal plane (normal yv); the signed angle about yv (+z toward +x is + about +y)
+    ray.addScaledVector(yv, -ray.dot(yv)); v.addScaledVector(yv, -v.dot(yv));
+    return Math.atan2(x.crossVectors(ray, v).dot(yv), ray.dot(v)) * 180 / Math.PI;
+  }
+
   /** The angle (deg) at the lock between the photo's ray (skinned with the head) and the ray to `camPos` (world). */
   lockTheta(camPos) { return this._theta(this.lockRep, camPos); }
 
@@ -568,6 +722,7 @@ export class HairStrands {
    *  cameras): theta at the front of the fringe -> kmHyAz.w = smoothstep(HYBRID.view, theta). hs.viewS >= 0 sets it. */
   setView(camera) {
     if (!this.hb || !this.viewRep) return;
+    this._seamStep(camera);       // (fix pass) the seam for this view too (stateless)
     let v = this.viewS;
     if (!(v >= 0)) {
       this.theta = this._theta(this.viewRep, camera.getWorldPosition(this.viewRep.c));
@@ -649,7 +804,7 @@ export class HairStrands {
           + '#ifdef USE_SKINNING\n\tkmHsUp = ( skinMatrix * vec4( kmHsUp, 0.0 ) ).xyz;\n#endif\n\tvKmHsT = normalize( mat3( modelViewMatrix ) * kmHsUp );')
         .replace('#include <project_vertex>', '#include <project_vertex>\n' + GLSL_V_THETA);
       shader.fragmentShader = shader.fragmentShader
-        .replace('void main() {', GLSL_F_PARS + (hb ? GLSL_HB_W + 'uniform vec4 kmHbCut, kmHbRag;\n' : '') + '\nvoid main() {')
+        .replace('void main() {', GLSL_F_PARS + (hb ? GLSL_HB_W + GLSL_HB_EDGE : '') + '\nvoid main() {')
         .replace('#include <map_fragment>', '#include <map_fragment>\n' + GLSL_F_MAP + (hb ? GLSL_F_HB : ''))
         .replace('#include <opaque_fragment>', GLSL_F_SHEEN + '\n#include <opaque_fragment>');
     };
@@ -690,6 +845,54 @@ export class HairStrands {
     }
   }
 
+  /** (polish 2026-12-04) The shadow pass's depth material of a GLB hair mesh (kyle_shadows.js): the SAME cut as the drawn
+   *  hair (GLSL_HB_W / GLSL_HB_EDGE, the same uniform objects; hard-thresholded, no fwidth), so the hair casts exactly where it
+   *  is drawn. Chained after the material's own patch; kind 'shell' | 'cards' | 'cap'. Returns false if the mesh is not cut. */
+  patchDepth(material, mesh, kind) {
+    if (!this.hb) return false;
+    let deq = null;
+    if (kind === 'shell' && mesh === this.mesh) deq = this.deq;
+    else { const h = this.hbMeshes.find((x) => x.mesh === mesh); if (h) deq = h.deq; }
+    if (!deq || material.userData.kmHbDepth) return false;
+    material.userData.kmHbDepth = kind;
+    const cut = this.hb.kmHbCut.value;
+    const level = Object.defineProperty({}, 'value', { get: () => (kind === 'cards' ? cut.z : cut.w), enumerable: true });
+    const uniforms = { ...this.hb, kmHbDeq: { value: deq.clone() }, kmHbLevel: level };
+    const prev = material.onBeforeCompile, prevKey = material.customProgramCacheKey;
+    material.onBeforeCompile = (shader, r) => {
+      if (prev && prev !== THREE.Material.prototype.onBeforeCompile) prev.call(material, shader, r);
+      Object.assign(shader.uniforms, uniforms);
+      shader.vertexShader = shader.vertexShader
+        .replace('void main() {', GLSL_HB_CUT_V + '\nvoid main() {')
+        .replace('#include <begin_vertex>', '#include <begin_vertex>\n\tvKmHbRest = kmHbDeq.w * position + kmHbDeq.xyz;' + this._liftGLSL(kind));
+      const test = kind === 'shell'
+        ? 'if ( kmHyC.w > 0.0 ) { float kmHbw = kmHbW( vKmHbRest ); if ( kmHbw > 0.0 && kmHbShellE( vKmHbRest, kmHbw, 0.0 ) > 0.0 ) discard; }'
+        : 'if ( kmHbW( vKmHbRest ) > kmHbLevel ) discard;';
+      shader.fragmentShader = shader.fragmentShader
+        .replace('void main() {', GLSL_HB_W + GLSL_HB_EDGE + GLSL_HB_CUT_F + '\nvoid main() {')
+        .replace('#include <alphatest_fragment>', '#include <alphatest_fragment>\n' + test);
+    };
+    material.customProgramCacheKey = () => `${prevKey.call(material)}|km-hbd1-${kind}`;
+    material.needsUpdate = true;
+    return true;
+  }
+
+  /** (polish) vertex displacement of the GLB hair in the hybrid (none yet; the shell's patch and its depth share this). */
+  _liftGLSL() { return ''; }
+
+  /** (polish 2026-12-04, H4) Stills: the N1 lock's switch and the view takeover as a function of this pose and `camera`
+   *  only (the lock by the switch's midpoint, no ease, no history). The bones' matrices are refreshed first. */
+  settle(camera) {
+    if (this.mesh?.skeleton) { this.root.updateMatrixWorld(true); this.mesh.skeleton.update(); }
+    const R = this.lockRep;
+    if (R && this.lockAuto && this.lock && camera) {
+      const th = this.lockTheta(camera.getWorldPosition(R.c)), [off, on] = this.P.lock.flip, s = th > 0.5 * (off + on) ? 1 : 0;
+      this._lk = { t: s, s, th };
+      this.lockS = s;
+    }
+    if (camera) this.setView(camera);
+  }
+
   /** (web port) the skin's painted hair under the view takeover (HYBRID.skin; fragment only, off unless kmHyAz.w > 0). */
   _patchSkin({ mesh, deq }) {
     const m = mesh.material;
@@ -701,6 +904,7 @@ export class HairStrands {
       kmHySkT: { value: new THREE.Vector4(...K.temple.c, K.foreheadY[0]) }, kmHySkTR: { value: new THREE.Vector4(...K.temple.r, K.foreheadY[1]) },
       kmHySkB: { value: new THREE.Vector4(...K.brow.c, K.foreheadZ[0]) }, kmHySkBR: { value: new THREE.Vector4(...K.brow.r, K.foreheadZ[1]) },
       kmHySkP: { value: new THREE.Vector4(K.ring[0], K.ring[1], K.ratio[0], K.ratio[1]) },
+      kmHySkP2: { value: new THREE.Vector4(K.ring[2] ?? K.ring[1], 0, 0, 0) },
     };
     this.hbSkinU = uniforms;
     const prev = m.onBeforeCompile, prevKey = m.customProgramCacheKey;
@@ -714,7 +918,7 @@ export class HairStrands {
         .replace('void main() {', 'uniform vec4 kmHyC;\nuniform vec4 kmHyAz;\nvarying vec3 vKmHbRest;\n' + GLSL_HB_SKIN_F + '\nvoid main() {')
         .replace('#include <map_fragment>', '#include <map_fragment>\n' + GLSL_HB_SKIN);
     };
-    m.customProgramCacheKey = () => `${prevKey.call(m)}|km-hb1-skin`;
+    m.customProgramCacheKey = () => `${prevKey.call(m)}|km-hb2-skin`;
     m.needsUpdate = true;
   }
 
@@ -745,6 +949,10 @@ export class HairStrands {
       u2.kmHyC.value.set(...H.centre, u2.kmHyC.value.w); u2.kmHyAz.value.set(H.az[0], H.az[1], H.width, u2.kmHyAz.value.w);
       u2.kmHbTop.value.set(...H.top); u2.kmHbEarC.value.set(...H.ear.c, H.ear.inflate); u2.kmHbEarR.value.set(...H.ear.r, 0);
       u2.kmHbCut.value.set(H.shell[0], H.shell[1], H.cards, H.cap); u2.kmHbRag.value.set(...H.rag);
+      u2.kmHySeam.value.set(u2.kmHySeam.value.x, H.seam.earShare, H.back, u2.kmHySeam.value.w);
+      u2.kmHbLift.value.set(H.lift.margin, H.lift.max, H.lift.az[0], H.lift.az[1]);
+      u2.kmHbLift2.value.set(H.lift.cover[0], H.lift.cover[1], 0, 0);
+      if (u2.kmHbEnv.value) u2.kmHbLiftOn.value = H.lift.on;      // (strand_hair.js liftMap: rebuild it for new lift params)
     }
   }
 }

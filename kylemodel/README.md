@@ -375,6 +375,57 @@ with `--uncalibrated`, capture, calibrate with `--reset`.
   photo and already carry its camera's softness and glare (the full lens halved the eyes' fine detail and lifted the
   lash line ~14 levels). Aberration, vignette and grain apply to him as to the scenery.
 
+## Web port 2026-12-04 (strand hair + sky shadows)
+
+**Face identity rule.** Kyle's face must look exactly like the current website face.
+- The front hair at the photo framing stays today's photo hair (the GLB's shell, cards and cap).
+- `?capture` output is byte-identical to the site before the port unless `?strandhair` / `?shadows` are given. Without
+  them, neither module is even loaded.
+- Checks: `build/verify/port/polish/checks.sh` (capture + `pt-base-*` byte identity) and `restid.sh` (face boxes at the
+  rest photo).
+
+**Switches** (live view; `?capture` defaults to today's hair and no shadows):
+
+| Switch | Effect |
+|---|---|
+| `?nostrandhair` | Today's hair exactly (strand_hair.js not loaded, no hybrid cut). |
+| `?strandhair` | Turns the strand hair on under `?capture`. |
+| `?strandphone` | Forces the 12,288-strand phone prefix. |
+| `?strandfull` | Forces all 32,768 strands. Default: the prefix (built and drawn) on coarse-pointer or small screens, weak GPUs and software renderers. |
+| `?noshadows` | No sky shadows (kyle_shadows.js not loaded). |
+| `?shadows=high\|low\|off` | Fixes the tier. Default: high on desktops; low on phones (5 directions x 384 px); off on software renderers (SwiftShader, llvmpipe). `off` does not load the module. |
+| `?noshadowauto` | Turns off the slow-device steps. By default, after the reveal, when >= 75 % of frames take more than 20 ms over 2 s of frames, it steps the shadows high -> low -> off (straight to off when frames average over 60 ms), then the strands to the phone prefix. A single frame over 100 ms is a hitch; three in a row count. An explicit `?shadows=` tier keeps the shadow steps out. |
+
+**Design.**
+- **Hybrid hair** (`web/hair_strands.js` HYBRID, `web/strand_hair.js`).
+  - The GLB's photo hair is kept in front.
+  - The strands (`web/strands/`, regrown on the unrefined head: `tools/webhair/README.md`) replace it at the sides and
+    back through one cut weight W: head azimuth past the front band, a top plane and the ears.
+  - Beyond the live view's angles a view takeover lets the strands take the front too (a side or orbit camera).
+  - The shell's ragged edge, the seam at the ears and the strands' lift onto the shell's envelope are shared GLSL. The
+    shadow depth pass uses the same code and uniforms (`patchDepth`).
+  - The seam (fix pass): per side and stateless. The ear zone of the side turned toward the camera dissolves into the
+    strands by smoothstep(8, 14 deg) of the view's yaw in the head's frame. The other side, and both sides at rest and
+    in the look-around, stay the photo's hair. (It replaced a hysteresis switch at 3 deg that flipped both ears during
+    the idle sway.)
+  - The strands download once `kylemodel.glb` is in. The loading screen waits up to 1.5 s for their install once their
+    data is in, so the swap is not seen.
+- **Sky shadows** (`web/kyle_shadows.js`). Occlusion of Kyle's indirect light from depth atlases (8 + 3 sky/ground
+  directions, high tier).
+  - **Rest-normalised:** the shading is multiplied by visibility(pose) / visibility(rest pose). At rest the ratio is
+    exactly 1, so the face as built is untouched.
+  - **Unseen surfaces:** surfaces the photo camera never saw get absolute occlusion, fading in with the view angle
+    from the photo (12..40 deg; for Skin 28..40 deg, past the live range).
+  - The face mask (above the jaw line, in front of the ears) is never shaded.
+  - **Skin** (fix pass, `SHADOWS.skin`): the neck, jaw, ears and scalp keep their built shading in the live views. The
+    relative term had lifted the photo's baked jaw shadow on the throat (a pale band, the creases brought out) and
+    changed the jaw contour's shading.
+    - Shadows show on the hair, the strands and the clothes.
+    - `skin.rel` (0..1, default 0) brings back a darkening-only neck term; that is the user's decision under the face
+      rule.
+- **Stills** (harnesses): `__kyle.settle(camera)` makes the hair and the shadow atlases a function of pose and view
+  only. `__kyle.shadowGovernor` exposes the tier-safety state; its `fake` field (ms per frame) is for tests.
+
 ## Previews
 
 The likeness reference is the **browser capture** (`?capture=<name>`), not a Cycles render.
