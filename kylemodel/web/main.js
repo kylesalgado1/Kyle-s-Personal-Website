@@ -33,6 +33,7 @@
 //                   once loaded. ?noglance: Kyle does not glance at the hovered menu entry
 //   ?nostrandhair   (web port 2026-12-04) today's hair exactly (no strand_hair.js, no hybrid cut); never under ?capture unless ?strandhair; ?strandphone / ?strandfull: the 12k phone prefix / all strands
 //   ?strandhairdelay=<ms>  (web port 2026-12-04, test) the strands arrive that much later; ?strandhairfail: their download fails (today's hair stays)
+//   ?phone ?nophone ?phonefps=<n>  (2026-12-05) phone mode on / off / its frame cap (phone.js; default on for phones)
 //   ?noshadows      (web port 2026-12-04) no sky shadows on Kyle (kyle_shadows.js not even loaded); never under ?capture unless ?shadows; ?shadows=high|low|off: tier (default low on phones, off on software renderers, else high; off does not load the module either); a live view that stays slow after the reveal steps the shadows down high -> low -> off, then the strands to the phone prefix (polish H6, fix pass; see shadowGov), unless ?noshadowauto (a given tier keeps the shadow steps out)
 //
 // Loading (live): Kyle shows as soon as kylemodel.glb is in, lit by the environment's sky snapshot (as ?noenv)
@@ -67,6 +68,7 @@ import { createSkyColorUI } from './sky_color_ui.js';
 import { Breeze } from './breeze.js';
 import { HairStrands } from './hair_strands.js';
 import { createEnvRealism, defaultParams as realDefaults } from './env_real.js';
+import { phoneMode, FrameCap } from './phone.js';
 
 const params = new URLSearchParams(location.search);
 const NOENV = params.has('noenv');
@@ -78,7 +80,12 @@ const MODEL_DEFAULT = '../kylemodel.glb';
 // the placeholder shown while kylemodel.glb is missing (npm run placeholder writes it next to the viewer)
 const PLACEHOLDERS = ['./placeholder.glb'];
 const MODEL = params.get('model') || MODEL_DEFAULT;
-const ENV_URL = params.get('env') || ENV_URL_DEFAULT;
+// ---- phone (2026-12-05) ----
+// Phone mode (phone.js): still scenery, a slow sky, Kyle's idle, 30 fps, the light environment file. null: off (desktop as before).
+const PHONE = phoneMode(params, { capture: CAPTURE !== null, inspect: INSPECT });
+const PHONE_ENV = PHONE && !params.has('env') && !NOENV ? PHONE.envUrl : null;     // falls back to ENV_URL_DEFAULT if missing
+// ---- end phone ----
+const ENV_URL = params.get('env') || PHONE_ENV || ENV_URL_DEFAULT;
 const NOENV_SKY = '../textures/env_sky_light_equirect.png';
 // The animated sky (sky_anim.js): drifting clouds, twinkling stars, a Milky Way band. On live; off with ?nosky; off under
 // ?capture (the calibration stills keep the baked sky, bit for bit) unless ?sky is given. Tuning: ?stars= ?clouds= ?wisps=
@@ -99,7 +106,7 @@ const SKY_TINT_ON = !NOENV && (CAPTURE === null || SKY_TINT_ARG !== null);
 const SKY_TINT_LIGHT = { subject: numParam('tintkyle', 1, 0, 2), scene: numParam('tintscene', 1, 0, 2) };
 const SEED = params.has('seed') ? Number(params.get('seed')) : undefined;
 // (round 11) The breeze (breeze.js): a light, gusty wind in the hair and the drawstrings, live only. Gain 0 = off.
-const BREEZE_GAIN = (CAPTURE !== null || params.has('nobreeze')) ? 0 : numParam('breeze', 1, 0, 3);
+const BREEZE_GAIN = (CAPTURE !== null || params.has('nobreeze')) ? 0 : numParam('breeze', PHONE ? PHONE.breeze : 1, 0, 3);
 // (round 12) Hair strands (hair_strands.js): the lower and back hair re-rendered as fine strands, live only by default.
 const STRANDS_ON = !params.has('nostrands') && (CAPTURE === null || params.has('strands'));
 // ---- shadows (web port 2026-12-04) ----
@@ -142,13 +149,14 @@ async function setupShadows() {
  *  per frame instead of the measured time; log: the steps). */
 const shadowGov = {
   on: !params.has('noshadowauto'), shadowSteps: SHADOWS_TIER === null, strandStep: !params.has('strandfull'),
-  limit: 20, veryslow: 60, window: 2.0, grace: 2.0, longRun: 3, fake: null,
+  limit: PHONE ? PHONE.govLimit : 20, veryslow: PHONE ? 2 * PHONE.govLimit : 60, window: 2.0, grace: 2.0, longRun: 3, fake: null,
   slow: 0, n: 0, sum: 0, long: 0, wait: 1.0, log: [],
 };
 function governNext() {
   const g = shadowGov;
   if (g.shadowSteps && shadows && shadows.enabled && shadows.tier !== 'off') return 'shadows';
   if (g.strandStep && strandHair && strandHair.count > (strandHair.hdr.phone_prefix || strandHair.count)) return 'strands';
+  if (PHONE && phonePR.step < PHONE.pixelRatioSteps.length) return 'resolution';     // ---- phone (2026-12-05) ----
   return null;
 }
 function governShadows(rawDt) {
@@ -174,6 +182,11 @@ function governShadows(rawDt) {
     const from = strandHair.count;
     strandHair.setCount(strandHair.hdr.phone_prefix);
     g.log.push({ from: `strands ${from}`, to: `strands ${strandHair.count}`, mean: +mean.toFixed(1), slow: +frac.toFixed(2), t: +(performance.now() / 1000).toFixed(1) });
+  } else if (what === 'resolution') {                       // ---- phone (2026-12-05): a lower pixel ratio ----
+    const from = renderer.getPixelRatio();
+    phonePR.cap = PHONE.pixelRatioSteps[phonePR.step++];
+    phonePR.dirty = true;                                   // applied before the next frame's draw (setSize clears the canvas)
+    g.log.push({ from: `pixel ratio ${from.toFixed(2)}`, to: `pixel ratio ${pixelRatioFor().toFixed(2)}`, mean: +mean.toFixed(1), slow: +frac.toFixed(2), t: +(performance.now() / 1000).toFixed(1) });
   }
   g.wait = g.grace;
 }
@@ -358,10 +371,12 @@ const status = document.getElementById('status');
 const setStatus = (text) => { if (status) status.textContent = text; };
 // a page opened in a hidden or not-yet-laid-out frame reports 0x0: keep every buffer at least 1 px
 const viewW = () => Math.max(1, innerWidth), viewH = () => Math.max(1, innerHeight);
+// (phone, 2026-12-05) the governor's last step on a phone: a pixel-ratio cap (PHONE.pixelRatioSteps), Infinity = none
+const phonePR = { step: 0, cap: Infinity, dirty: false };
 function pixelRatioFor(w = viewW(), h = viewH()) {
   const dpr = window.devicePixelRatio || 1;
   const budget = Math.sqrt(PIXEL_RATIO.maxPx / (w * h));
-  return Math.min(dpr, Math.max(PIXEL_RATIO.large, Math.min(PIXEL_RATIO.small, budget)));
+  return Math.min(dpr, phonePR.cap, Math.max(PIXEL_RATIO.large, Math.min(PIXEL_RATIO.small, budget)));
 }
 const delay = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
 /** A readable message for any rejection (image loaders reject with a DOM Event, which has no message). */
@@ -371,7 +386,8 @@ const smoothstep = (a, b, x) => { const t = Math.min(1, Math.max(0, (x - a) / (b
 
 // ---------------------------------------------------------------- renderer, scene, camera
 const renderer = new THREE.WebGLRenderer({
-  antialias: true, powerPreference: 'high-performance', alpha: ALPHA, preserveDrawingBuffer: CAPTURE !== null,
+  antialias: true, powerPreference: 'high-performance',
+  alpha: ALPHA, preserveDrawingBuffer: CAPTURE !== null,
 });
 renderer.info.autoReset = false;                     // ?debug counts the whole frame (scene + lens passes)
 // (web port fix pass) a software renderer (Chrome's SwiftShader, Mesa's llvmpipe / softpipe, Windows' basic render driver: a
@@ -540,8 +556,9 @@ const lookF = { x: new Follower(LOOK.lag, LOOK.w, 1), y: new Follower(LOOK.lag, 
 let lookScale = 1;                   // (2026-12-02) SHIFT.lookWhileReading while a section is open
 function steer(dt) {
   for (const f of [lookF.x, lookF.y]) { f.tau1 = LOOK.lag; f.w = LOOK.w; }
-  look.x = lookF.x.step(look.tx * lookScale, dt);
-  look.y = lookF.y.step(look.ty * lookScale, dt);
+  const still = PHONE ? 0 : 1;                                // ---- phone (2026-12-05): no look-around, the scenery stays still ----
+  look.x = lookF.x.step(look.tx * lookScale * still, dt);
+  look.y = lookF.y.step(look.ty * lookScale * still, dt);
   qYaw.setFromAxisAngle(UP, -look.x * frameInfo.lookYaw);
   qPitch.setFromAxisAngle(RIGHT, -look.y * frameInfo.lookPitch);
   camera.quaternion.copy(qYaw).multiply(baseQuat).multiply(qPitch);
@@ -608,7 +625,32 @@ function checkReveal() {
 // fade into a dead canvas
 renderer.domElement.addEventListener('webglcontextlost', () => {
   if (LOADER?.covering) LOADER.fail('error', 'The graphics context was lost (the device may be low on memory).');
+  else if (CAPTURE === null) contextLostLive();
 });
+// (phone round, 2026-12-05) after the reveal, a lost context (iOS drops it for a page left in the background, or under memory
+// pressure) cannot be rebuilt in place: the light probes, the shadow atlases and the strand hair's buffers live only on the
+// GPU. The page stops drawing and reloads once it is visible again (the URL hash brings back the open section; the files
+// come from the cache), or at once when the context comes back while it is shown. At most once a minute: a device that
+// loses it again right after that reload keeps the last frame (the menu and the sections still work) instead of a loop.
+let contextLost = false;
+const CONTEXT_RELOAD_KEY = 'kyle-context-reload';
+function contextLostLive() {
+  if (contextLost) return;
+  contextLost = true;
+  renderer.setAnimationLoop(null);
+  let last = 0;
+  try { last = Number(sessionStorage.getItem(CONTEXT_RELOAD_KEY)) || 0; } catch { /* storage off: no reload loop guard */ }
+  if (Date.now() - last < 60_000) { console.warn('graphics context lost again soon after a reload: keeping the last frame'); return; }
+  const reloadWhenShown = () => {
+    if (document.hidden) return;
+    try { sessionStorage.setItem(CONTEXT_RELOAD_KEY, String(Date.now())); } catch { /* reload anyway */ }
+    location.reload();
+  };
+  addEventListener('visibilitychange', reloadWhenShown);
+  addEventListener('pageshow', reloadWhenShown);
+  renderer.domElement.addEventListener('webglcontextrestored', reloadWhenShown);
+  if (!document.hidden) setTimeout(reloadWhenShown, 1500);
+}
 
 let ui = null, uiTint = null;
 /** The portfolio UI's colours follow the sky's (its current parameters: every frame of a transition, any picker or ?skytint). */
@@ -759,11 +801,23 @@ function updateLensSubject() {
 }
 
 /** (2026-12-04) The environment-realism patches, before the warm-up compiles anything (env_real.js, environment.js change 9). */
+// ---- phone (2026-12-05) ----
+/** Phone mode: the sky (dome, then its detail inset) draws after the opaque scenery and Kyle, so its procedural clouds and
+ *  stars are shaded only where the sky shows (it writes no depth and keeps its depth test: the same picture). */
+function phoneEnvironment(e) {
+  if (!PHONE) return;
+  e.gltf.scene.traverse((o) => {
+    if (!o.isMesh) return;
+    if (o === e.dome) o.renderOrder = 1e6;
+    else if (/sky[_ ]detail/i.test(`${o.name} ${o.parent?.name || ''}`)) o.renderOrder = 1e6 + 0.5;
+  });
+}
+// ---- end phone ----
 function setupRealism(e) {
   if (!REAL_ON) return;
   try {
     envReal = createEnvRealism(e.gltf.scene, { params: realDefaults() });
-    if (DOF_ON) e.lens?.setDof(DOF);
+    if (DOF_ON && !PHONE) e.lens?.setDof(DOF);          // phone: off (at most ~1 device px of blur there; ~a third of the frame)
     if (CLARITY.strength > 0) e.lens?.setClarity(CLARITY);
     e.lens?.setSceneVeil?.(SCENE_VEIL);
   } catch (err) { console.warn(`Kyle viewer: environment realism off (${errMsg(err)})`); }
@@ -776,7 +830,7 @@ function attachEnvironment(e) {
   e.attach();
   scene.background = null;
   for (const k of ['gain', 'ground_srgb', 'backdrop']) delete envInfo[k];
-  Object.assign(envInfo, e.info, { mode: 'environment', url: ENV_URL, loaded: true });
+  Object.assign(envInfo, e.info, { mode: 'environment', url: envInfo.url, loaded: true });
   load.env = 'attached';
   load.pending = null;
   progress.env = 1;
@@ -1009,11 +1063,20 @@ async function start() {
   showProgress();
   let envPromise = null;
   if (!NOENV) {
-    envPromise = delay(ENV_DELAY).then(() => loadEnvironment(renderer, scene, ENV_URL, {
+    const envOpts = {
       haze: !params.has('nohaze'), lens: !params.has('nolens'), onProgress: onProgress('env'), attach: false,
       sky: SKY, tint: SKY_TINT_ON, hazeValley: HAZE_VALLEY,
-    }));
-    envPromise.then((e) => { setupRealism(e); load.pending = e; load.env = 'ready'; progress.env = 1; LOADER?.complete('env'); showProgress(); }, environmentFailed);
+    };
+    envPromise = delay(ENV_DELAY).then(() => loadEnvironment(renderer, scene, ENV_URL, envOpts));
+    // ---- phone (2026-12-05): the phone file missing (not built, not deployed): the full environment instead ----
+    if (PHONE_ENV) {
+      envPromise = envPromise.catch((err) => {
+        console.warn(`Kyle viewer: ${PHONE_ENV} did not load (${errMsg(err)}): the full environment instead`);
+        envInfo.url = ENV_URL_DEFAULT;
+        return loadEnvironment(renderer, scene, ENV_URL_DEFAULT, envOpts);
+      });
+    }
+    envPromise.then((e) => { phoneEnvironment(e); setupRealism(e); load.pending = e; load.env = 'ready'; progress.env = 1; LOADER?.complete('env'); showProgress(); }, environmentFailed);
   }
   const charResult = await delay(MODEL_DELAY).then(loadCharacterGltf);
   if (!charResult.fallback) startStrandHairFetch();      // ---- hair (web port 2026-12-04): after the GLB (fix pass) ----
@@ -1093,7 +1156,8 @@ async function start() {
   /** One frame of the live view: idle, camera, draw, then the environment swap / fade. */
   const frame = (dt) => {
     if (frameWaits.length) runFrameWaits();                   // ---- hair (fix pass): the strands' install ----
-    env?.update(dt);
+    if (PHONE) { env?.sky?.update(dt * PHONE.skyRate); env?.tint?.tint.update(dt); }   // ---- phone: still scenery (no wind), slow sky ----
+    else env?.update(dt);
     character.update(dt);
     breeze?.update(dt);
     if (controls) {
@@ -1131,7 +1195,20 @@ async function start() {
   };
   // harnesses: step the live view by hand when the page's requestAnimationFrame is paused (hidden tab)
   window.__kyle.step = (dt = 1 / 60) => frame(Math.min(Math.max(+dt || 0, 0), 0.1));
+  // ---- phone (2026-12-05): frames at PHONE.fps; none while a section's sheet covers the screen (portrait) ----
+  const cap = PHONE ? new FrameCap(PHONE.fps) : null;
+  let drawn = false;                                           // a frame drawn since the last resize (setSize clears the canvas)
+  if (cap) addEventListener('resize', () => { drawn = false; });
+  const covered = () => PHONE && UI_ON && !!ui && drawn && !LOADER?.covering && camera.aspect < SHIFT.fromAspect
+    && ui.state !== 'title' && ui.state !== 'menu' && !load.swap && !load.warm && load.env !== 'ready'
+    && strandHairMix.s === strandHairMix.target && !env?.tint?.tint?.moving;       // a sky colour on its way: keep drawing
   renderer.setAnimationLoop((now) => {
+    if (cap) {
+      if (document.hidden || covered()) { cap.reset(); timer.update(now); return; }
+      if (!cap.tick(now)) return;
+      if (phonePR.dirty) { phonePR.dirty = false; onResize(); }
+      drawn = true;
+    }
     timer.update(now);
     const raw = timer.getDelta();
     frame(Math.min(raw, 0.1));

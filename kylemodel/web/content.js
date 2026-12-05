@@ -156,7 +156,7 @@ export default {
   // ---------------------------------------------------------------- look (optional)
   theme: {
     accent: '#ffd1ec',             // highlights, chips, focus rings
-    // a font installed on the computer, or loaded by you in index.html; the default is the system's rounded sans
+    // a font installed on the computer, or loaded by you in index.html; the default is Avenir Next (Macs and iPhones alike)
     font: '',
   },
 };

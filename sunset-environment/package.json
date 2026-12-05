@@ -6,7 +6,8 @@
   "type": "module",
   "scripts": {
     "serve": "node web/serve.mjs",
-    "optimize": "node tools/optimize.mjs"
+    "optimize": "node tools/optimize.mjs && node tools/phone.mjs",
+    "phone": "node tools/phone.mjs"
   },
   "dependencies": {
     "three": "^0.187.0"

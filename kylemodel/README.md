@@ -425,6 +425,48 @@ with `--uncalibrated`, capture, calibrate with `--reset`.
 - **Stills** (harnesses): `__kyle.settle(camera)` makes the hair and the shadow atlases a function of pose and view
   only. `__kyle.shadowGovernor` exposes the tier-safety state; its `fake` field (ms per frame) is for tests.
 
+## Phone mode 2026-12-05 (iPhone)
+
+The same site, made to run smoothly on a phone (`web/phone.js`, hooks marked `---- phone` in `web/main.js`). On a phone
+the scene is a still photograph that breathes:
+- **Still scenery.** No wind in the trees or ground cover (the environment's wind clips are not advanced) and no
+  look-around (the camera stays at the photo's camera; dragging does not move it).
+- **Gentle motion.** The sky drifts at half speed; Kyle keeps his idle (breathing, blinks, eye movements) with a lighter
+  breeze in the hair (0.6x).
+- **30 fps cap.** Everything that still moves is slow, so frames are capped at 30 fps: half the GPU work of 60 Hz, a
+  cooler phone. The slow-device governor reads "slow" as missing the cap (about 41 ms), and on a phone its last step is
+  a lower pixel ratio (1.6, then 1.35).
+- **Cheaper post.** The portrait defocus (DoF) is off: at phone sizes it blurs at most about 1 device px. The sky draws
+  after the scenery and Kyle, so its procedural clouds and stars are shaded only where the sky shows (same picture). The
+  canvas keeps its MSAA, so Kyle is antialiased the same before the environment arrives or if it fails.
+- **Light scenery file.** `sunset-environment/sunset-environment.phone.glb` (built by `sunset-environment/tools/phone.mjs`,
+  `npm run phone` there): textures at half size except the sky, far trees' foliage cards thinned to 45 % (the kept cards
+  scaled up), far houses and far bark simplified (error-bounded at 8 / 5 cm, borders locked: no window, door or trim is
+  lost; the build fails if a primitive loses over 2 % of its area). 25.4 MB instead of 37 MB, about 2.5x less texture
+  memory. `npm run optimize` rebuilds it after the full file, and it records the full file's sha256
+  (`asset.extras.phone_build`). Kyle's light
+  comes from the sky only, so his face is unchanged (face box diff 0.03 levels mean). If the file is missing, the full
+  one loads. **Deploy it next to `sunset-environment.glb`.**
+- **Covered screen.** While a section's sheet covers the screen (portrait), nothing is drawn: the canvas keeps its last
+  frame behind the glass.
+- **Lost graphics context.** iOS drops the WebGL context of a page left in the background. After the reveal the page
+  then stops drawing and reloads when it is shown again (the URL hash restores the open section). At most once a minute
+  (sessionStorage): a second loss soon after keeps the last frame, the menu and sections still working, instead of a loop.
+  This applies on desktop too (before, a desktop that lost its context after the reveal kept a frozen frame for good).
+- **Interface.** Edge to edge (`viewport-fit=cover`) with safe-area insets, "Tap to explore", 44 px close button and
+  larger tabs and links on touch screens, a compact menu on landscape phones (touch screens only: a short desktop window
+  keeps the desktop layout). The UI font is Avenir Next first
+  everywhere, so iPhones show the same face as the Mac (Safari had picked SF Rounded through `ui-rounded`).
+
+| Switch | Effect |
+|---|---|
+| `?phone` | Phone mode on (try it on a desktop). Default: on for a coarse pointer with a screen under 600 px on its short side; never under `?capture` or `?inspect`. |
+| `?nophone` | Phone mode off (the desktop behaviour on a phone). |
+| `?phonefps=<n>` | Another frame cap (10-120). |
+
+Desktop, tablets and `?capture` are unchanged byte for byte (`?capture` md5 `ddb569c2...`; desk and photo stills
+identical to HEAD).
+
 ## Previews
 
 The likeness reference is the **browser capture** (`?capture=<name>`), not a Cycles render.

@@ -32,11 +32,15 @@ const PALETTE = {
   badge: [46, 24, 48], panel: [58, 30, 62], 'panel-2': [34, 18, 40], deep: [20, 6, 26], night: [16, 6, 20],   // dark glass
 };
 const DEFAULT_ACCENT = '#ffd1ec';
+// the title's call to action: "Tap" on touch screens (phone round, 2026-12-05)
+const TOUCH = typeof matchMedia === 'function' && matchMedia('(hover: none) and (pointer: coarse)').matches;
+/** content.js's hint (default "Click to explore"), with a leading "Click" read as "Tap" on touch screens */
+const hintText = (h) => { const t = h || 'Click to explore'; return TOUCH ? t.replace(/^click\b/i, (m) => (m[0] === 'c' ? 'tap' : 'Tap')) : t; };
 const PALETTE_VARS = Object.entries(PALETTE).map(([k, c]) => `--kp-${k}: ${c.join(' ')};`).join(' ');
 
 const CSS = `
 .kp { position: fixed; inset: 0; z-index: 2; pointer-events: none; color: #fff;
-  font-family: var(--kp-font, ui-rounded, "SF Pro Rounded", "Avenir Next", "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif);
+  font-family: var(--kp-font, "Avenir Next", ui-rounded, "SF Pro Rounded", "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif);
   -webkit-tap-highlight-color: transparent; --kp-accent: ${DEFAULT_ACCENT}; --lx: 0; --ly: 0; ${PALETTE_VARS} }
 .kp :where(button) { font: inherit; color: inherit; }
 .kp :where(a) { color: inherit; }
@@ -120,7 +124,7 @@ const CSS = `
 .kp-tab[aria-current="page"] { opacity: 1; background: rgb(var(--kp-glow) / .2); box-shadow: inset 0 0 0 1px rgb(var(--kp-glow) / .3); }
 .kp-body { flex: 1; overflow: hidden auto; overflow-wrap: anywhere; overscroll-behavior: contain; padding: 22px 26px 30px; font: 15px/1.6 system-ui, -apple-system, "Segoe UI", sans-serif; color: rgb(var(--kp-text));
   scrollbar-width: thin; scrollbar-color: rgb(var(--kp-glow) / .35) transparent; }
-.kp-body h2 { margin: 0 0 6px; font-family: var(--kp-font, ui-rounded, "SF Pro Rounded", "Avenir Next", "Segoe UI", system-ui, sans-serif);
+.kp-body h2 { margin: 0 0 6px; font-family: var(--kp-font, "Avenir Next", ui-rounded, "SF Pro Rounded", "Segoe UI", system-ui, sans-serif);
   font-size: 34px; line-height: 1.1; font-weight: 800; letter-spacing: .02em; color: #fff; outline: none; }
 .kp-intro { margin: 0 0 20px; opacity: .85; }
 .kp-list { display: grid; gap: 16px; }
@@ -180,12 +184,13 @@ const CSS = `
 /* ------------------------------------------------ portrait screens and phones: Kyle stays centred, the menu sits on
    his hoodie, a section is a full-screen sheet */
 @media (max-aspect-ratio: 19/20) {
-  .kp-title { top: max(4vh, 18px); width: 100%; padding: 8px 12px; }
+  .kp-title { top: max(4vh, 18px, calc(env(safe-area-inset-top, 0px) + 10px)); width: 100%; padding: 8px 12px; }
   .kp-name { font-size: clamp(32px, 10vw, 64px); }
   .kp-menu { left: 50%; top: auto; bottom: calc(68px + env(safe-area-inset-bottom, 0px)); width: min(70vw, 380px); transform: translateX(-50%); perspective-origin: 0% 100%; }
   .kp-stack { gap: 8px; transform: translateX(calc(var(--lx) * -10px)) rotateY(calc(-16deg - var(--lx) * 4deg)) rotateX(calc(var(--ly) * 3deg)); }
   .kp-item { font-size: clamp(18px, 5vw, 26px); padding: .5em 1em .54em .95em; }
-  .kp-panel { left: 8px; right: 8px; top: 8px; bottom: 8px; width: auto; z-index: 3; border-radius: 18px; }
+  .kp-panel { left: max(8px, env(safe-area-inset-left, 0px)); right: max(8px, env(safe-area-inset-right, 0px));
+    top: max(8px, env(safe-area-inset-top, 0px)); bottom: max(8px, env(safe-area-inset-bottom, 0px)); width: auto; z-index: 3; border-radius: 18px; }
   .kp[data-state="section"]:not([data-state="title"]) .kp-badge { opacity: 0; pointer-events: none; }
   .kp-body { padding: 18px 18px 72px; }      /* the last line scrolls clear of the sky button */
   .kp-tab { padding: 7px 8px; font-size: 12.5px; }
@@ -194,6 +199,36 @@ const CSS = `
 }
 @media (max-width: 720px) and (min-aspect-ratio: 19/20) {
   .kp-panel { width: auto; left: 40vw; }
+}
+/* (phone round, 2026-12-05) touch screens: thumb-sized targets (44 px, Apple's minimum), no double-tap zoom on the UI, and
+   no hover lift that sticks after a tap */
+@media (pointer: coarse) {
+  .kp :where(button, a) { touch-action: manipulation; }
+  .kp-close { width: 44px; height: 44px; font-size: 22px; }
+  .kp-tab { padding-top: 11px; padding-bottom: 11px; }   /* taller only: the portrait tabs keep their narrow sides */
+  .kp-link { padding: 10px 15px; }
+  .kp-badge { padding: 10px 16px 11px; }
+  .kp-lb-btn { width: 52px; height: 52px; margin-top: -26px; }
+  .kp-lb-close { margin: 0; top: max(3vh, calc(env(safe-area-inset-top, 0px) + 8px)); right: max(3vw, calc(env(safe-area-inset-right, 0px) + 8px)); }
+  .kp-lb-prev { left: max(3vw, env(safe-area-inset-left, 0px)); } .kp-lb-next { right: max(3vw, env(safe-area-inset-right, 0px)); }
+}
+@media (hover: none) {
+  .kp-title:hover .kp-title-in { transform: rotateY(calc(var(--lx) * -7deg)) rotateX(calc(var(--ly) * 6deg)); }
+  .kp[data-state="menu"] .kp-item:hover:not(:focus-visible) { transform: none; background: linear-gradient(100deg, rgb(var(--kp-pink) / .62), rgb(var(--kp-lilac) / .5));
+    box-shadow: 0 10px 30px rgb(var(--kp-drop) / .22), inset 0 1px 0 rgba(255, 255, 255, .35); }
+  .kp[data-state="menu"] .kp-item:hover:active:not(:focus-visible) { transform: translateZ(20px) translateX(-4px); }   /* the press stays */
+}
+/* phones in landscape (touch screens only: a short desktop window keeps the desktop layout): a short screen; the menu and
+   the panel keep clear of the notch side, the panel's last line scrolls clear of the sky button */
+@media (max-height: 500px) and (min-aspect-ratio: 19/20) and (pointer: coarse) {
+  .kp-title { top: max(3vh, 10px); }
+  .kp-name { font-size: clamp(28px, 6vw, 48px); }
+  .kp-panel { top: max(10px, env(safe-area-inset-top, 0px)); bottom: max(10px, env(safe-area-inset-bottom, 0px)); right: max(12px, env(safe-area-inset-right, 0px)); }
+  .kp-body { padding: 16px 18px 72px; }
+  .kp-body h2 { font-size: 26px; }
+  .kp-menu { width: min(300px, 30vw); top: 54%; }
+  .kp-stack { gap: 8px; }
+  .kp-item { font-size: clamp(16px, 2.4vw, 22px); padding: .5em 1em .54em .95em; }
 }
 @media (prefers-reduced-motion: reduce) {
   .kp *, .kp *::after { transition-duration: .01s !important; transition-delay: 0s !important; animation: none !important; }
@@ -285,7 +320,7 @@ export function createPortfolioUI({ content = {}, before = null, hooks = {} } = 
 
   // ---- title
   const name = str(T.name) || 'Kyle Salgado', tagline = str(T.tagline);
-  const hint = el('span', 'kp-hint', { text: str(T.hint) || 'Click to explore' });
+  const hint = el('span', 'kp-hint', { text: hintText(str(T.hint)) });
   const title = el('button', 'kp-title', { type: 'button', 'aria-label': `${name}${tagline ? `, ${tagline}` : ''}: open the menu` },
     el('span', 'kp-title-in', {}, el('span', 'kp-name', { text: name }), tagline ? el('span', 'kp-tag', { text: tagline }) : null, hint));
   const badge = el('button', 'kp-badge', { type: 'button', 'aria-label': 'Back to the title' },
@@ -535,7 +570,7 @@ export function createPortfolioUI({ content = {}, before = null, hooks = {} } = 
   requestAnimationFrame(() => root.classList.add('kp-in'));
   Promise.resolve(hooks.stable).then(() => {
     stable = true;
-    hint.textContent = str(T.hint) || 'Click to explore';
+    hint.textContent = hintText(str(T.hint));
     if (pending) go(pending.target, { push: pending.push, focus: pending.focus });
   });
   const initial = fromHash();

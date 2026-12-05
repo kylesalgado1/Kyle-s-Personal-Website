@@ -2,7 +2,9 @@
 <html lang="en">
 <head>
   <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <!-- phones: the scene runs edge to edge (under the status bar / home indicator); the browser's bars take the sky's night tone -->
+  <meta name="theme-color" content="#3a2c38" />
   <title>Kyle in the sunset</title>
   <link rel="icon" href="data:," />
   <script>
@@ -21,15 +23,15 @@
     canvas { display: block; width: 100%; height: 100%; touch-action: none; }
     /* the last frame before the environment arrived, faded out over the first environment frames (main.js) */
     canvas.km-fade { position: fixed; left: 0; top: 0; pointer-events: none; transition: opacity 1.2s ease-in-out; }
-    #status { position: fixed; z-index: 1; left: 12px; bottom: 10px; font: 12px/1.4 system-ui, sans-serif; color: #f3dcea; opacity: .75; pointer-events: none; }
+    #status { position: fixed; z-index: 1; left: calc(12px + env(safe-area-inset-left, 0px)); bottom: calc(10px + env(safe-area-inset-bottom, 0px)); font: 12px/1.4 system-ui, sans-serif; color: #f3dcea; opacity: .75; pointer-events: none; }
 
     /* ------------------------------------------------ the loading screen (loader.js)
        A sunset backdrop in the scene's own sky colours, the title where the portfolio title sits (portfolio_ui.js .kp-title:
        same box, type and 3D depth, so the name stays put when this fades into the scene), a progress bar that follows the
        real downloads, a link to the plain version (resume.html), and a fallback message when the 3D cannot run. */
     /* scrolls on a very short screen (a landscape phone, a zoomed-in window): the skip link and the fallback stay reachable */
-    .kl { position: fixed; inset: 0; z-index: 50; overflow: hidden auto; overscroll-behavior: contain; color: #fff; pointer-events: auto; background: #6a5146;
-      font-family: var(--kp-font, ui-rounded, "SF Pro Rounded", "Avenir Next", "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif);
+    .kl { position: fixed; inset: 0; z-index: 50; overflow: hidden auto; overscroll-behavior: contain; color: #fff; pointer-events: auto; background: #3a2c38;   /* (also the colour iOS Safari gives its bars) */
+      font-family: var(--kp-font, "Avenir Next", ui-rounded, "SF Pro Rounded", "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif);
       opacity: 1; transition: opacity 1.1s ease; -webkit-tap-highlight-color: transparent; }
     .kl-off .kl { display: none; }
     .kl.kl-out { opacity: 0; pointer-events: none; }
@@ -103,9 +105,14 @@
 
     /* portrait screens and phones: portfolio_ui.js's own sizes for the title */
     @media (max-aspect-ratio: 19/20) {
-      .kl-title { top: max(4vh, 18px); width: 100%; padding: 8px 12px; }
+      .kl-title { top: max(4vh, 18px, calc(env(safe-area-inset-top, 0px) + 10px)); width: 100%; padding: 8px 12px; }
       .kl-name { font-size: clamp(32px, 10vw, 64px); }
       .kl-hills { height: 44%; }
+    }
+    /* mirrors portfolio_ui.js's touch-landscape block, so the name does not jump at the hand-over */
+    @media (max-height: 500px) and (min-aspect-ratio: 19/20) and (pointer: coarse) {
+      .kl-title { top: max(3vh, 10px); }
+      .kl-name { font-size: clamp(28px, 6vw, 48px); }
     }
     @media (prefers-reduced-motion: reduce) {
       .kl { transition-duration: .25s; }
