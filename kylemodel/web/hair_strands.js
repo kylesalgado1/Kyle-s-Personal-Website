@@ -90,6 +90,12 @@ export const HYBRID = {
   // frame; the live view stays below ~live deg: head turns +-18 deg, sway, the look target) the strands take over the front
   // too (the shell's front is a sheet, seen from the side a flat flap), fully from view[1] deg (?inspect, orbit stills)
   view: [28, 40],
+  // (r15 review) ...the cut runs ahead of the takeover: W's floor is min(1, takeover x viewPhoto[i]) for x: the shell, y: the
+  // cards and the cap, z: the strands (their cut, the fringe's width / coverage, strand_hair.js) and the skin's painted-hair
+  // lift (the lighting / lift / crown terms keep the takeover's own pace). Half way through the takeover (orbit 33-36,
+  // 323-327) the shell's leftover lock groups stood as dark strips over the temple, a tab beside the eye and wavy cards,
+  // over ~5 deg; the strands alone were clean. (1, 1, 1: as before)
+  viewPhoto: [3.0, 2.0, 3.5],
   // (polish 2026-12-04, H1) the side seam. back: the side ramp's half width behind az (deg; in front it stays `width`).
   // seam (fix pass 2026-12-04: was one hysteresis switch for both ears at 2.9 / 3.4 deg, which the idle sway and the
   // pointer look-around crossed all the time: both ear tops snapped): per side and stateless. The ear zone of the side
@@ -171,6 +177,7 @@ export function hybridUniforms(P = HYBRID) {
     kmHbTop: { value: new THREE.Vector4(...P.top) },
     kmHbEarC: { value: new THREE.Vector4(...P.ear.c, P.ear.inflate) }, kmHbEarR: { value: new THREE.Vector4(...P.ear.r, 0) },
     kmHbCut: { value: new THREE.Vector4(P.shell[0], P.shell[1], P.cards, P.cap) },
+    kmHbTk: { value: new THREE.Vector3(...(P.viewPhoto || [1, 1, 1])) },
     kmHbRag: { value: new THREE.Vector4(...P.rag) },
     kmHbHead: { value: new THREE.Vector4(STRANDS.head.cx, STRANDS.head.cz, STRANDS.head.r, STRANDS.head.cy) },
     kmHySeam: { value: new THREE.Vector4(0, P.seam.earShare, P.back, 0) },
@@ -433,7 +440,7 @@ if ( kmHsOn > 0.5 ) {
 // ends; antialiased over a pixel through the shell's own alpha-to-coverage)
 const GLSL_F_HB = /* glsl */`
 if ( kmHyC.w > 0.0 ) {
-  float kmHbw = kmHbW( vKmHsRest );
+  float kmHbw = kmHbWP( vKmHsRest, kmHbTk.x );
   // two octaves of lock groups; the finer one fades out below ~2 px across (no pixel noise on the edge)
   float kmHbFa = max( fwidth( kmHbSpace( vKmHsRest ).x ), 1e-7 );
   float kmHbE = kmHbShellE( vKmHsRest, kmHbw, kmHbFa );
@@ -441,6 +448,16 @@ if ( kmHyC.w > 0.0 ) {
   float kmHbKeep = kmHbw > 0.0 ? 1.0 - smoothstep( -kmHbFw, kmHbFw, kmHbE ) : 1.0;
   diffuseColor.a *= kmHbKeep;
   if ( kmHsDebug > 4.5 && kmHsDebug < 5.5 ) diffuseColor.rgb = vec3( kmHbw, kmHbKeep, 0.0 ) * 0.05;
+}
+`;
+// (r15 review) the photo's hair (the shell, the cards, the cap): W with its own floor under the view takeover (HYBRID.viewPhoto);
+// a branch on the takeover: the live views (no takeover) keep their bits
+const GLSL_HB_WP = /* glsl */`
+uniform vec3 kmHbTk;
+float kmHbWP( vec3 r, float k ) {
+  float w = kmHbW( r );
+  if ( kmHyAz.w > 0.0 ) w = max( w, min( 1.0, kmHyAz.w * k ) * kmHyC.w );
+  return w;
 }
 `;
 // (web port, the hybrid) the cards and the cap: kept where W is below a level (kmHbLevel)
@@ -460,11 +477,12 @@ uniform vec4 kmHySkB;      // brow ellipsoid centre, w: forehead z from
 uniform vec4 kmHySkBR;     // its radii, w: forehead z full
 uniform vec4 kmHySkP;      // ring radii (UV), ratio full, ratio none
 uniform vec4 kmHySkP2;     // x: the third ring's radius (UV), y: the skin taps' cut (x the rings' mean)
+uniform vec3 kmHbTk;       // (r15 review) z: the pace of the cut under the takeover (HYBRID.viewPhoto)
 `;
 const GLSL_HB_SKIN = /* glsl */`
 #ifdef USE_MAP
 {
-  float kmT = kmHyAz.w * kmHyC.w;
+  float kmT = min( 1.0, kmHyAz.w * kmHbTk.z ) * kmHyC.w;     // (r15 review: at the strands' pace, HYBRID.viewPhoto)
   if ( kmT > 0.0 ) {
     vec3 kq = vec3( abs( vKmHbRest.x ), vKmHbRest.yz );
     float kzt = 1.0 - smoothstep( 0.8, 1.0, length( ( kq - kmHySkT.xyz ) / kmHySkTR.xyz ) );
@@ -812,7 +830,7 @@ export class HairStrands {
           + '#ifdef USE_SKINNING\n\tkmHsUp = ( skinMatrix * vec4( kmHsUp, 0.0 ) ).xyz;\n#endif\n\tvKmHsT = normalize( mat3( modelViewMatrix ) * kmHsUp );')
         .replace('#include <project_vertex>', '#include <project_vertex>\n' + GLSL_V_THETA);
       shader.fragmentShader = shader.fragmentShader
-        .replace('void main() {', GLSL_F_PARS + (hb ? GLSL_HB_W + GLSL_HB_EDGE : '') + '\nvoid main() {')
+        .replace('void main() {', GLSL_F_PARS + (hb ? GLSL_HB_W + GLSL_HB_WP + GLSL_HB_EDGE : '') + '\nvoid main() {')
         .replace('#include <map_fragment>', '#include <map_fragment>\n' + GLSL_F_MAP + (hb ? GLSL_F_HB : ''))
         .replace('#include <opaque_fragment>', GLSL_F_SHEEN + '\n#include <opaque_fragment>');
     };
@@ -841,11 +859,11 @@ export class HairStrands {
           .replace('void main() {', GLSL_HB_CUT_V + '\nvoid main() {')
           .replace('#include <begin_vertex>', '#include <begin_vertex>\n\tvKmHbRest = kmHbDeq.w * position + kmHbDeq.xyz;');
         const body = kind === 'cards'
-          ? '#include <map_fragment>\n{ float kmHbE = kmHbW( vKmHbRest ) - kmHbLevel; float kmHbFw = max( fwidth( kmHbE ), 1e-4 );\n'
+          ? '#include <map_fragment>\n{ float kmHbE = kmHbWP( vKmHbRest, kmHbTk.y ) - kmHbLevel; float kmHbFw = max( fwidth( kmHbE ), 1e-4 );\n'
             + '  diffuseColor.a *= 1.0 - smoothstep( -kmHbFw, kmHbFw, kmHbE ); }'
-          : '#include <map_fragment>\nif ( kmHbW( vKmHbRest ) > kmHbLevel ) discard;';
+          : '#include <map_fragment>\nif ( kmHbWP( vKmHbRest, kmHbTk.y ) > kmHbLevel ) discard;';
         shader.fragmentShader = shader.fragmentShader
-          .replace('void main() {', GLSL_HB_W + GLSL_HB_CUT_F + '\nvoid main() {')
+          .replace('void main() {', GLSL_HB_W + GLSL_HB_WP + GLSL_HB_CUT_F + '\nvoid main() {')
           .replace('#include <map_fragment>', body);
       };
       m.customProgramCacheKey = () => `${prevKey.call(m)}|km-hb1-${kind}`;
@@ -874,10 +892,10 @@ export class HairStrands {
         .replace('void main() {', GLSL_HB_CUT_V + '\nvoid main() {')
         .replace('#include <begin_vertex>', '#include <begin_vertex>\n\tvKmHbRest = kmHbDeq.w * position + kmHbDeq.xyz;' + this._liftGLSL(kind));
       const test = kind === 'shell'
-        ? 'if ( kmHyC.w > 0.0 ) { float kmHbw = kmHbW( vKmHbRest ); if ( kmHbw > 0.0 && kmHbShellE( vKmHbRest, kmHbw, 0.0 ) > 0.0 ) discard; }'
-        : 'if ( kmHbW( vKmHbRest ) > kmHbLevel ) discard;';
+        ? 'if ( kmHyC.w > 0.0 ) { float kmHbw = kmHbWP( vKmHbRest, kmHbTk.x ); if ( kmHbw > 0.0 && kmHbShellE( vKmHbRest, kmHbw, 0.0 ) > 0.0 ) discard; }'
+        : 'if ( kmHbWP( vKmHbRest, kmHbTk.y ) > kmHbLevel ) discard;';
       shader.fragmentShader = shader.fragmentShader
-        .replace('void main() {', GLSL_HB_W + GLSL_HB_EDGE + GLSL_HB_CUT_F + '\nvoid main() {')
+        .replace('void main() {', GLSL_HB_W + GLSL_HB_WP + GLSL_HB_EDGE + GLSL_HB_CUT_F + '\nvoid main() {')
         .replace('#include <alphatest_fragment>', '#include <alphatest_fragment>\n' + test);
     };
     material.customProgramCacheKey = () => `${prevKey.call(material)}|km-hbd1-${kind}`;
@@ -908,7 +926,7 @@ export class HairStrands {
     m.userData.kmHySkin = true;
     const K = HYBRID.skin;
     const uniforms = {
-      kmHyC: this.hb.kmHyC, kmHyAz: this.hb.kmHyAz, kmHbDeq: { value: deq.clone() },
+      kmHyC: this.hb.kmHyC, kmHyAz: this.hb.kmHyAz, kmHbTk: this.hb.kmHbTk, kmHbDeq: { value: deq.clone() },
       kmHySkT: { value: new THREE.Vector4(...K.temple.c, K.foreheadY[0]) }, kmHySkTR: { value: new THREE.Vector4(...K.temple.r, K.foreheadY[1]) },
       kmHySkB: { value: new THREE.Vector4(...K.brow.c, K.foreheadZ[0]) }, kmHySkBR: { value: new THREE.Vector4(...K.brow.r, K.foreheadZ[1]) },
       kmHySkP: { value: new THREE.Vector4(K.ring[0], K.ring[1], K.ratio[0], K.ratio[1]) },
@@ -957,6 +975,7 @@ export class HairStrands {
       u2.kmHyC.value.set(...H.centre, u2.kmHyC.value.w); u2.kmHyAz.value.set(H.az[0], H.az[1], H.width, u2.kmHyAz.value.w);
       u2.kmHbTop.value.set(...H.top); u2.kmHbEarC.value.set(...H.ear.c, H.ear.inflate); u2.kmHbEarR.value.set(...H.ear.r, 0);
       u2.kmHbCut.value.set(H.shell[0], H.shell[1], H.cards, H.cap); u2.kmHbRag.value.set(...H.rag);
+      if (u2.kmHbTk) u2.kmHbTk.value.set(...(H.viewPhoto || [1, 1, 1]));
       u2.kmHySeam.value.set(u2.kmHySeam.value.x, H.seam.earShare, H.back, u2.kmHySeam.value.w);
       u2.kmHbLift.value.set(H.lift.margin, H.lift.max, H.lift.az[0], H.lift.az[1]);
       u2.kmHbLift2.value.set(H.lift.cover[0], H.lift.cover[1], 0, 0);
