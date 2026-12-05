@@ -107,22 +107,34 @@ const FOG_PARS_FRAGMENT = /* glsl */`
 // v4 GLBs (haze_hscale): times g(z) = (1 - exp(-u)) / u, u = max(z - z0, 0) / hscale, the mean
 // density along the ray of a haze layer that thins with height (valley haze, clearer hilltops).
 // (v2 GLBs without haze_scale: linear fog between fogNear and fogFar.)
-export function hazeFragment(hazeMax, hscale, z0 = 0) {
+export function hazeFragment(hazeMax, hscale, z0 = 0, valley = null) {
   let factor = hazeMax === undefined
     ? 'clamp( ( vFogDepth - fogNear ) / ( fogFar - fogNear ), 0.0, 1.0 )'
     : `${hazeMax.toFixed(5)} * ( 1.0 - exp( - max( vFogDepth - fogNear, 0.0 ) / fogFar ) )`;
   if (hazeMax !== undefined && hscale) {
     factor += ` * hazeHeight( max( ( vFogHeight - ${z0.toFixed(3)} ) / ${hscale.toFixed(3)}, 1e-3 ) )`;
   }
+  // kylemodel change 10 (environment realism, 2026-12-04): a thinner, cooler haze over the valley (the suburb between the
+  // road and the hills, closer than valley.d1), the hills' calibrated haze unchanged beyond it. The GLB's haze put a floor
+  // of sRGB ~25-37 under every dark in the suburb (the photo's darkest tenth there is ~18). null = the original.
+  let valleyMix = '', valleyColor = '';
+  if (valley && hazeMax !== undefined) {
+    const f = (v) => Number(v).toFixed(4);
+    valleyMix = `fogFactor *= mix( ${f(valley.min)}, 1.0, smoothstep( ${f(valley.d0)}, ${f(valley.d1)}, vFogDepth ) );`;
+    const [r, g, b] = valley.cool || [1, 1, 1];
+    valleyColor = `fogLinearColor *= mix( vec3( ${f(r)}, ${f(g)}, ${f(b)} ), vec3( 1.0 ), smoothstep( ${f(valley.d0)}, ${f(valley.d1)}, vFogDepth ) );`;
+  }
   return /* glsl */`
 #ifdef USE_FOG
 	#define hazeHeight( u ) ( ( 1.0 - exp( - ( u ) ) ) / ( u ) )
 	float fogFactor = ${factor};
+	${valleyMix}
 	// the fragment colour and three.js's fogColor uniform are both in the pass's output space:
 	// sRGB on screen, linear in a render target (the lens path)
 	bool fogOutLinear = linearToOutputTexel( vec4( 0.5 ) ).r < 0.6;
 	vec3 fogLinearScene = fogOutLinear ? gl_FragColor.rgb : sRGBTransferEOTF( vec4( gl_FragColor.rgb, 1.0 ) ).rgb;
 	vec3 fogLinearColor = fogOutLinear ? fogColor : sRGBTransferEOTF( vec4( fogColor, 1.0 ) ).rgb;
+	${valleyColor}
 	vec3 fogMixed = mix( fogLinearScene, fogLinearColor, fogFactor );
 	gl_FragColor.rgb = fogOutLinear ? fogMixed : sRGBTransferOETF( vec4( fogMixed, 1.0 ) ).rgb;
 #endif
@@ -169,6 +181,16 @@ const LENS_FRAG = /* glsl */`
   // softness holds, w = subject softness / full softness (>= 1: no subject, the original uniform softness)
   uniform vec2 clip; uniform vec4 subject;
   uniform float subjectVeil;   // kylemodel: share of the veil the subject keeps (1 = the original lens)
+  // kylemodel change 11 (environment realism): scenery-only clarity, a phone pipeline's local tone mapping. The pixel's
+  // luminance against the veil's wide blur (tVeil, sigma ~1 % of the width), raised to clarity.x, clamped to
+  // [clarity.y, clarity.z]; never on the sky (cleared depth), faded out within clarity.w px of it (no halos along the
+  // skyline), and off on the subject (the away share). clarity.x = 0: the original lens.
+  uniform vec4 clarity;
+  uniform vec3 clarityNear;   // view depth (m) from which clarity fades in (x) to full (y), keeping share z nearer; x >= y: everywhere
+  // kylemodel change 12 (environment realism): the share of the veil the SCENERY keeps (1 = the original lens). The veil mixes
+  // 4.5 % toward a frame blur that is about half sky, which lifted every dark in the suburb by ~0.013 linear; the sky (cleared
+  // depth) keeps the full veil, bit for bit, and Kyle keeps subjectVeil.
+  uniform float sceneVeil;
   varying vec2 vUv;
   float hash( vec3 p ) { p = fract( p * 0.1031 ); p += dot( p, p.zyx + 31.32 ); return fract( ( p.x + p.y ) * p.z ); }
   // how far this pixel is from the subject: 0 on it, 1 from the full-lens distance on (and everywhere without a
@@ -219,6 +241,20 @@ const LENS_FRAG = /* glsl */`
     float k = ar >= 1.0 ? 1.0 : mix( min( subject.w, 1.0 ), 1.0, ar );         // share of the full softness
     float vk = a >= 1.0 ? 1.0 : mix( min( subjectVeil, 1.0 ), 1.0, a );        // share of the full veil
     vec3 col = vec3( soft( 0.5 + c / ( 1.0 + ca ), k ).r, soft( vUv, k ).g, soft( 0.5 + c / ( 1.0 - ca ), k ).b );
+    if ( clarity.x > 0.0 && texture2D( tDepth, vUv ).x < 1.0 && a > 0.0 ) {
+      float skyN = 0.0;
+      for ( int i = 0; i < 12; i ++ ) {
+        float an = float( i ) * 0.5235988 + ( i >= 6 ? 0.2617994 : 0.0 );
+        vec2 o = vec2( cos( an ), sin( an ) ) * clarity.w * ( i >= 6 ? 1.0 : 0.5 ) / res;
+        skyN += texture2D( tDepth, vUv + o ).x >= 1.0 ? 1.0 : 0.0;
+      }
+      float m = a * ( 1.0 - smoothstep( 0.0, 3.0, skyN ) );
+      if ( clarityNear.y > clarityNear.x ) m *= mix( clarityNear.z, 1.0, smoothstep( clarityNear.x, clarityNear.y, - perspectiveDepthToViewZ( texture2D( tDepth, vUv ).x, clip.x, clip.y ) ) );
+      vec3 lw = vec3( 0.2126, 0.7152, 0.0722 );
+      float Ls = dot( col, lw ), Lb = dot( texture2D( tVeil, vUv ).rgb, lw );
+      col *= mix( 1.0, clamp( pow( max( Ls, 1e-5 ) / max( Lb, 1e-4 ), clarity.x ), clarity.y, clarity.z ), m );
+    }
+    if ( sceneVeil < 1.0 && texture2D( tDepth, vUv ).x < 1.0 ) vk *= mix( 1.0, sceneVeil, a );
     col = mix( col, texture2D( tVeil, vUv ).rgb, veil * vk );
     float asp = res.y / res.x;
     vec2 u = vec2( 2.0 * c.x, 2.0 * c.y * asp );
@@ -229,6 +265,54 @@ const LENS_FRAG = /* glsl */`
     vec3 nc = 2.0 * vec3( hash( q + 17.0 ), hash( q + 41.0 ), hash( q + 73.0 ) ) - 1.0;
     gl_FragColor = vec4( col + amp * ( nl + chroma * nc ), 1.0 );
     #include <colorspace_fragment>
+  }`;
+
+// kylemodel change 9 (environment realism, 2026-12-04): the photo's portrait-mode defocus. A gather pass between the scene
+// target and the lens: each pixel's circle of confusion grows with view depth behind the subject,
+// coc(z) = amount * clamp(1 - z0 / z, 0, 1)^gamma device px, z0 = subject + start (amount from an angle, so every framing and
+// pixel ratio gets the same optical blur; the lot and the road stay in focus, as in the photo: measured there, the far road
+// edge is as sharp as the render's; 0.00025-0.0003 rad keeps the midground's fine detail near the photo's own level,
+// where 0.0008 halved it and read softer than the phone did). Taps on a golden-angle disc; a tap reaches the pixel when its
+// own coc covers the distance, and a tap BEHIND the pixel can reach at most as far as the pixel's own coc (the sharp
+// subject never takes background colour: Kyle's pixels stay as they were). The sky (cleared depth: the dome and inset
+// write none) is never blurred: a sky pixel only takes scenery taps that reach it (the skyline's soft edge), so the sky
+// away from the skyline, its clouds and stars, comes out bit for bit; a scenery pixel may take sky taps up to its own coc.
+const DOF_FRAG = /* glsl */`
+  #include <packing>
+  uniform sampler2D tScene, tDepth; uniform vec2 res, clip;
+  uniform vec4 dof;           // x: coc at infinity (device px), y: view depth where the blur starts (m), z: ramp exponent, w: max tap radius (px)
+  varying vec2 vUv;
+  float viewZ( float d ) { return - perspectiveDepthToViewZ( d, clip.x, clip.y ); }
+  float cocAt( float z ) { return dof.x * pow( clamp( 1.0 - dof.y / z, 0.0, 1.0 ), dof.z ); }
+  void main() {
+    vec4 c0 = texture2D( tScene, vUv );
+    float d0 = texture2D( tDepth, vUv ).x;
+    bool sky0 = d0 >= 1.0;
+    float z0 = sky0 ? 1e9 : viewZ( d0 );
+    float coc0 = sky0 ? 0.0 : cocAt( z0 );
+    vec3 acc = c0.rgb; float wsum = 1.0;
+    float R = dof.w;
+    for ( int i = 0; i < TAPS; i ++ ) {
+      float fi = float( i ) + 0.5;
+      float r = R * sqrt( fi / float( TAPS ) );
+      float a = fi * 2.39996323;
+      vec2 uv = vUv + vec2( cos( a ), sin( a ) ) * r / res;
+      float d = texture2D( tDepth, uv ).x;
+      bool sky = d >= 1.0;
+      if ( sky && sky0 ) continue;                       // the sky never blurs itself
+      float reach;
+      if ( sky ) reach = coc0;                           // sky behind scenery: up to the scenery pixel's own coc
+      else {
+        float z = viewZ( d ), coc = cocAt( z );
+        reach = z > z0 + 0.05 ? min( coc, coc0 ) : coc; // a tap behind the pixel: at most the pixel's own blur
+      }
+      // the tap counts once the coc reaches it, over a 1 px edge; a pixel whose coc does not reach the tap's distance takes
+      // nothing from it (an in-focus pixel, coc 0, comes out as it was)
+      float w = clamp( reach - r + 0.5, 0.0, 1.0 ) * clamp( 2.0 * reach, 0.0, 1.0 );
+      if ( w <= 0.0 ) continue;
+      acc += w * texture2D( tScene, uv ).rgb; wsum += w;
+    }
+    gl_FragColor = vec4( acc / wsum, c0.a );
   }`;
 
 // Softness: Blender mixes a 3x3 binomial blur ([1 2 1] / 4 per axis, variance 0.5 px^2) in at min(s, 1)
@@ -280,9 +364,33 @@ export function makeLens(renderer, ud) {
       tDepth: { value: sceneRT.depthTexture }, clip: { value: new THREE.Vector2(0.1, 1000) },
       subject: { value: new THREE.Vector4(0, 0, 0, 1) }, subjectVeil: { value: 1 },
       subjectRim: { value: 0 },        // kylemodel change 7: outline rim width, device px (0 = off)
+      clarity: { value: new THREE.Vector4(0, 0.8, 1.25, 24) },   // kylemodel change 11 (x = 0: off)
+      clarityNear: { value: new THREE.Vector3(0, 0, 0) },
+      sceneVeil: { value: 1 },         // kylemodel change 12 (1 = the original veil on the scenery)
     },
     vertexShader: FS_VERT, fragmentShader: LENS_FRAG, depthTest: false, depthWrite: false,
   });
+  // kylemodel change 9: the portrait defocus (setDof); off = the lens reads the scene target as before
+  const dofRT = new THREE.WebGLRenderTarget(1, 1, { colorSpace: THREE.SRGBColorSpace, depthBuffer: false });
+  const dofMat = new THREE.ShaderMaterial({
+    defines: { TAPS: 32 },
+    uniforms: {
+      tScene: { value: sceneRT.texture }, tDepth: { value: sceneRT.depthTexture }, res: { value: new THREE.Vector2() },
+      clip: { value: new THREE.Vector2(0.1, 1000) }, dof: { value: new THREE.Vector4() },
+    },
+    vertexShader: FS_VERT, fragmentShader: DOF_FRAG, depthTest: false, depthWrite: false,
+  });
+  let dof = null;
+  /** Portrait defocus (change 9): `angle` (rad) the coc radius at infinity; no blur up to `start` m behind the subject (view
+   *  depth; the subject's depth defaults to 1.5 m without one), then the thin-lens-like ramp with exponent `gamma`; the coc
+   *  is capped at `maxFrac` of the frame's short side; `taps` (8-64). setDof(null) turns it off. */
+  function setDof(opts) {
+    if (!opts) { dof = null; lensMat.uniforms.tScene.value = sceneRT.texture; return; }
+    dof = { angle: 0.0003, start: 30, gamma: 1.3, taps: 16, maxFrac: 0.0016, ...opts };
+    const taps = Math.max(8, Math.min(64, Math.round(dof.taps)));
+    if (dofMat.defines.TAPS !== taps) { dofMat.defines.TAPS = taps; dofMat.needsUpdate = true; }
+    lensMat.uniforms.tScene.value = dofRT.texture;
+  }
   // kylemodel: the subject (a world point at the middle of the character) and its softness; null = off
   let subject = null;
   const subjectView = new THREE.Vector3();
@@ -303,11 +411,25 @@ export function makeLens(renderer, ud) {
     updateRim();
   }
   function updateRim() { lensMat.uniforms.subjectRim.value = subject ? subject.rim * renderer.getPixelRatio() : 0; }
+  // kylemodel change 11: scenery clarity (see LENS_FRAG). The sky fade radius is `fade` x the veil blur's sigma.
+  let clarity = null;
+  function setClarity(opts) {
+    clarity = opts ? { strength: 0.25, lo: 0.8, hi: 1.25, fade: 2, near: [0, 0, 0], ...opts } : null;
+    updateClarity();
+  }
+  function updateClarity() {
+    const u = lensMat.uniforms.clarity.value;
+    if (!clarity) { u.x = 0; return; }
+    lensMat.uniforms.clarityNear.value.set(clarity.near[0], clarity.near[1], clarity.near[2] ?? 0);
+    u.set(clarity.strength, clarity.lo, clarity.hi, clarity.fade * blurMat.uniforms.sigma.value * 4);
+  }
   const size = new THREE.Vector2();
   // screenDpr: the display's pixel ratio (for the canvas-upscale compensation); capture passes 1
   function resize(screenDpr = window.devicePixelRatio || 1) {
     renderer.getDrawingBufferSize(size);
     sceneRT.setSize(size.x, size.y);
+    dofRT.setSize(size.x, size.y);
+    dofMat.uniforms.res.value.copy(size);
     const qw = Math.max(1, Math.round(size.x / 4)), qh = Math.max(1, Math.round(size.y / 4));
     blurA.setSize(qw, qh); blurB.setSize(qw, qh);
     lensMat.uniforms.res.value.copy(size);
@@ -318,6 +440,7 @@ export function makeLens(renderer, ud) {
     const pr = renderer.getPixelRatio();
     lensMat.uniforms.softTap.value.copy(softKernel(p.soften * Math.min(1, pr / screenDpr), pr));
     updateRim();
+    updateClarity();
   }
   function pass(mat, target) {
     quad.material = mat;
@@ -332,6 +455,16 @@ export function makeLens(renderer, ud) {
       lensMat.uniforms.clip.value.set(cam.near, cam.far);
       lensMat.uniforms.subject.value.x = -subjectView.copy(subject.point).applyMatrix4(cam.matrixWorldInverse).z;
     }
+    if (dof) {         // kylemodel change 9: the portrait defocus, into dofRT (the lens reads it)
+      const pxPerRad = 0.5 * size.y * cam.projectionMatrix.elements[5] * (cam.view?.enabled ? cam.view.fullHeight / cam.view.height : 1);
+      const subjZ = subject ? -subjectView.copy(subject.point).applyMatrix4(cam.matrixWorldInverse).z : 1.5;
+      // capped at maxFrac of the frame's short side: a tall phone frame packs more pixels per degree, and its small
+      // houses lost too much detail at the full optical blur (blind judges, round 1)
+      const coc = Math.min(dof.angle * pxPerRad, (dof.maxFrac ?? Infinity) * Math.min(size.x, size.y));
+      dofMat.uniforms.clip.value.set(cam.near, cam.far);
+      dofMat.uniforms.dof.value.set(coc, subjZ + dof.start, dof.gamma, Math.ceil(coc + 1));
+      pass(dofMat, dofRT);
+    }
     const u = blurMat.uniforms;
     u.texel.value.set(1 / blurA.width, 1 / blurA.height);
     u.src.value = sceneRT.texture; u.dir.value.set(1, 0); pass(blurMat, blurA);   // downsample + blur x
@@ -341,7 +474,11 @@ export function makeLens(renderer, ud) {
   }
   resize();
   return {
-    render, resize, setSubject, params: p, uniforms: lensMat.uniforms, targets: { sceneRT, blurA, blurB },
+    render, resize, setSubject, setDof, setClarity, params: p,
+    /** kylemodel change 12: the share of the veiling glare the scenery keeps (the sky keeps all of it; 1 = original). */
+    setSceneVeil: (v) => { lensMat.uniforms.sceneVeil.value = Math.min(1, Math.max(0, Number.isFinite(+v) ? +v : 1)); }, uniforms: lensMat.uniforms, targets: { sceneRT, blurA, blurB, dofRT },
+    get dof() { return dof ? { ...dof } : null; },
+    get clarity() { return clarity ? { ...clarity } : null; },
     get subject() { return subject ? { ...subject, point: subject.point.clone() } : null; },
   };
 }
@@ -357,7 +494,7 @@ export function makeLens(renderer, ud) {
  *
  * @returns {Promise<{gltf, dome, camera, lens, mixer, extras, info, attached, attach(), update(dt), render(scene, camera), setTime(t)}>}
  */
-export async function loadEnvironment(renderer, scene, url = ENV_URL_DEFAULT, { haze = true, lens: lensOn = true, onProgress, attach: attachNow = true, sky: skyOpt = null, tint: tintOn = false } = {}) {
+export async function loadEnvironment(renderer, scene, url = ENV_URL_DEFAULT, { haze = true, lens: lensOn = true, onProgress, attach: attachNow = true, sky: skyOpt = null, tint: tintOn = false, hazeValley = null } = {}) {
   installHazeChunks();    // main.js installs these at module load, before anything compiles
   const loader = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder);
   const gltf = await loader.loadAsync(url, onProgress);
@@ -489,7 +626,7 @@ export async function loadEnvironment(renderer, scene, url = ENV_URL_DEFAULT, { 
     const [r, g, b] = hz.haze_color_srgb;
     const color = new THREE.Color().setRGB(r, g, b, THREE.SRGBColorSpace);
     if (hz.haze_scale) {   // set before the first frame compiles any material
-      THREE.ShaderChunk.fog_fragment = hazeFragment(hz.haze_max, hz.haze_hscale, hz.haze_z0 ?? 0);
+      THREE.ShaderChunk.fog_fragment = hazeFragment(hz.haze_max, hz.haze_hscale, hz.haze_z0 ?? 0, hazeValley);   // change 10: hazeValley
       sceneState.fog = new THREE.Fog(color, hz.haze_near, hz.haze_scale);
     } else {
       sceneState.fog = new THREE.Fog(color, hz.haze_near, hz.haze_far);

@@ -63,6 +63,7 @@ import { LightSlot, SKY_TINT_PRESETS, gradeSrgb } from './sky_tint.js';
 import { createSkyColorUI } from './sky_color_ui.js';
 import { Breeze } from './breeze.js';
 import { HairStrands } from './hair_strands.js';
+import { createEnvRealism, defaultParams as realDefaults } from './env_real.js';
 
 const params = new URLSearchParams(location.search);
 const NOENV = params.has('noenv');
@@ -98,6 +99,19 @@ const SEED = params.has('seed') ? Number(params.get('seed')) : undefined;
 const BREEZE_GAIN = (CAPTURE !== null || params.has('nobreeze')) ? 0 : numParam('breeze', 1, 0, 3);
 // (round 12) Hair strands (hair_strands.js): the lower and back hair re-rendered as fine strands, live only by default.
 const STRANDS_ON = !params.has('nostrands') && (CAPTURE === null || params.has('strands'));
+// (2026-12-04) Environment realism (env_real.js + environment.js change 9): the scenery's materials graded and broken up
+// toward the reference photo, and the photo's portrait-mode background defocus. The sky and Kyle are untouched. Live only:
+// ?noreal turns both off, ?nodof only the defocus; never under ?capture unless ?real (the calibration stills, bit for bit).
+const REAL_ON = !NOENV && !params.has('noreal') && (CAPTURE === null || params.has('real'));
+const DOF_ON = REAL_ON && !params.has('nodof');
+// ?dof=<rad>: 0.00025 matches the photo's midground sharpness (high-pass detail of the houses, measured at the photo framing);
+// 0.0003 keeps a little falloff so the far town never reads crisper than the near ground (blind rounds 4-5: judges
+// preferred 0.0004 on the desk view and 0.00025 on the phone and photo views)
+const DOF = { angle: numParam('dof', 0.0003, 0, 0.02), start: 30, gamma: 1.3, taps: 16, maxFrac: 0.0016 };
+const SCENE_VEIL = numParam('sceneveil', 0.4, 0, 1);       // environment.js change 12: the veil's share on the scenery
+// the scenery's local contrast (environment.js change 11) and the thinner valley haze (change 10)
+const CLARITY = { strength: numParam('clarity', 0.25, 0, 1), lo: 0.8, hi: 1.25, fade: 2, near: [12, 35, 0.2] };   // near: 20 % up to 12 m, full from 35 m (the near lot not crunchy)
+const HAZE_VALLEY = REAL_ON && !params.has('novalley') ? { min: 0.45, d0: 900, d1: 1700, cool: [0.92, 0.97, 1.04] } : null;
 // (2026-12-02) The portfolio UI (portfolio_ui.js + the user's content.js): live view only.
 const UI_ON = CAPTURE === null && !INSPECT && !params.has('noui');
 // (2026-12-02) The loading screen (loader.js): null when it is off (?capture, ?inspect, ?noloader) or did not run.
@@ -237,7 +251,7 @@ const photo = {};          // photo camera + placement, filled from the GLB extr
 const baseQuat = new THREE.Quaternion();
 const look = { x: 0, y: 0, tx: 0, ty: 0 };
 let frameInfo = null;
-let env = null, character = null, charGltf = null, controls = null, breeze = null, strands = null;
+let env = null, character = null, charGltf = null, controls = null, breeze = null, strands = null, envReal = null;
 // (round 10) the sky's colour: Kyle's untinted subject light (prepareCharacter's), the light slot that follows the sky, set-up
 let subjectLight = null, subjectSlot = null, skyTintSetup = null;
 // envInfo.mode: 'environment' (requested; loaded once it is in the scene), 'noenv', or 'sky-fallback' (the
@@ -557,6 +571,17 @@ function updateLensSubject() {
   envInfo.subjectVeil = SUBJECT_VEIL;
 }
 
+/** (2026-12-04) The environment-realism patches, before the warm-up compiles anything (env_real.js, environment.js change 9). */
+function setupRealism(e) {
+  if (!REAL_ON) return;
+  try {
+    envReal = createEnvRealism(e.gltf.scene, { params: realDefaults() });
+    if (DOF_ON) e.lens?.setDof(DOF);
+    if (CLARITY.strength > 0) e.lens?.setClarity(CLARITY);
+    e.lens?.setSceneVeil?.(SCENE_VEIL);
+  } catch (err) { console.warn(`Kyle viewer: environment realism off (${errMsg(err)})`); }
+}
+
 /** The downloaded environment into the scene (its sky replaces the backdrop). The caller relights the character. */
 function attachEnvironment(e) {
   env = e;
@@ -796,9 +821,9 @@ async function start() {
   if (!NOENV) {
     envPromise = delay(ENV_DELAY).then(() => loadEnvironment(renderer, scene, ENV_URL, {
       haze: !params.has('nohaze'), lens: !params.has('nolens'), onProgress: onProgress('env'), attach: false,
-      sky: SKY, tint: SKY_TINT_ON,
+      sky: SKY, tint: SKY_TINT_ON, hazeValley: HAZE_VALLEY,
     }));
-    envPromise.then((e) => { load.pending = e; load.env = 'ready'; progress.env = 1; LOADER?.complete('env'); showProgress(); }, environmentFailed);
+    envPromise.then((e) => { setupRealism(e); load.pending = e; load.env = 'ready'; progress.env = 1; LOADER?.complete('env'); showProgress(); }, environmentFailed);
   }
   const charResult = await delay(MODEL_DELAY).then(loadCharacterGltf);
   load.modelIn = true;
@@ -814,6 +839,7 @@ async function start() {
     // a capture is the photo framing in the environment, or nothing: it never falls back to the sky snapshot
     let e;
     try { e = await envPromise; } catch (err) { throw new Error(`environment failed (${errMsg(err)}): no capture`); }
+    setupRealism(e);
     attachEnvironment(e);
   } else if (load.env === 'ready') attachEnvironment(load.pending);   // it came first: no early frame
   try {
@@ -921,6 +947,7 @@ window.__kyle = {
   capture: (name) => capture(name),
   get breeze() { return breeze; },          // (round 11) breeze.js: strength, freeze(), unfreeze(), getState()
   get strands() { return strands; },        // (round 12) hair_strands.js: enabled, debug, P (STRANDS) + retune()
+  get real() { return envReal; },           // (2026-12-04) env_real.js: P (params), sync(), set(on); the defocus: env.lens.setDof
   get ui() { return ui; },                  // (2026-12-02) portfolio_ui.js: state, go('title' | 'menu' | 'portfolio' | ...)
   get shift() { return { ...shift, share: shiftShare(camera.aspect) }; },   // the menu's camera shift
   // harnesses: draw with any camera through the viewer's pipeline (lens, or the opaque canvas: see makeOpaquePass)
