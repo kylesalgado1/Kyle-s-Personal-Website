@@ -12,7 +12,8 @@ const CSS = `
 .km-cp { width: 292px; box-sizing: border-box; padding: 11px 14px 13px; border-radius: 16px; color: #f3dcea;
   background: rgba(30, 20, 32, .62); border: 1px solid rgba(255, 236, 248, .2); box-shadow: 0 10px 34px rgba(16, 6, 20, .45);
   -webkit-backdrop-filter: blur(16px) saturate(1.25); backdrop-filter: blur(16px) saturate(1.25);
-  transform-origin: bottom right; transition: opacity .18s ease, transform .18s ease; pointer-events: auto; }
+  transform-origin: bottom right; transition: opacity .18s ease, transform .18s ease; pointer-events: auto;
+  max-width: calc(100vw - 28px); max-height: calc(100vh - 24px); overflow: auto; }
 .km-cp[hidden] { display: block; visibility: hidden; opacity: 0; transform: translateY(6px) scale(.97); pointer-events: none; }
 .km-cp-head { display: grid; grid-template-columns: 28px 1fr 28px; align-items: center; margin: 0 0 9px; }
 .km-cp-title { grid-column: 2; text-align: center; font-weight: 600; letter-spacing: .02em; }
@@ -197,7 +198,10 @@ export function createColorPicker({ onInput, onChange, onClose = () => {} }) {
   rows.forEach((row, r) => row.forEach((c, k) => {
     const b = el('button', 'km-cp-cell', { type: 'button', role: 'radio', 'aria-checked': 'false', 'aria-label': c.name, title: c.hex.toUpperCase(), tabindex: '-1' });
     b.style.setProperty('--c', c.hex);
-    b.addEventListener('click', () => choose(parseHex(c.hex), 'grid', true));
+    b.addEventListener('click', () => {
+      b.focus({ preventScroll: true });   // Safari and Firefox do not focus a clicked button: the arrow keys go on from here
+      choose(parseHex(c.hex), 'grid', true);
+    });
     grid.appendChild(b);
     cells.push({ hex: c.hex, r, k, b });
   }));
@@ -369,7 +373,7 @@ export function createColorPicker({ onInput, onChange, onClose = () => {} }) {
     placeMark();
     for (const c of cells) c.b.setAttribute('aria-checked', c.hex === hex ? 'true' : 'false');
     const on = cells.find((c) => c.hex === hex);
-    if (on && from !== 'grid') for (const c of cells) c.b.tabIndex = c === on ? 0 : -1;
+    if (on) for (const c of cells) c.b.tabIndex = c === on ? 0 : -1;   // the grid's one tab stop is the chosen cell
     if (!cells.some((c) => c.b.tabIndex === 0)) cells[0].b.tabIndex = 0;
     ranges.forEach(({ range, out }, i) => {
       if (from !== 'sliders' || document.activeElement !== range) range.value = String(rgb[i]);

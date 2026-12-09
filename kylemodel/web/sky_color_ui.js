@@ -48,7 +48,9 @@ const CSS = `
 /* with a mouse the swatch button takes the click and opens the page's own picker (color_picker.js) */
 @media ${FINE_POINTER} { .km-sky-cwrap input { pointer-events: none; } }
 /* the picker opens above the panel; in a short window (it would run off the top) beside it, to the left */
-@media (max-height: 640px) { .km-sky .km-cp { position: absolute; right: calc(100% + 10px); bottom: 0; } }
+@media (max-height: 640px) and (min-width: 640px) { .km-sky .km-cp { position: absolute; right: calc(100% + 10px); bottom: 0; } }
+/* short and narrow too (a small window, a big zoom): from the top right corner, over the panel, scrolling if it must */
+@media (max-height: 640px) and (max-width: 639.98px) { .km-sky .km-cp { position: fixed; top: 12px; right: 14px; } }
 .km-sky-plus { position: absolute; inset: 0; display: grid; place-items: center; font-size: 18px; font-weight: 300; color: #fff;
   text-shadow: 0 1px 3px rgba(0, 0, 0, .45); pointer-events: none; }
 .km-sky-note { margin: 9px 0 0; opacity: .62; font-size: 11px; }
