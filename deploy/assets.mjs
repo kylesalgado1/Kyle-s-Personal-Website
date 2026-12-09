@@ -49,10 +49,15 @@ function sha256File(p) {
 const MiB = 1048576;
 const loadManifest = () => (existsSync(MANIFEST) ? JSON.parse(readFileSync(MANIFEST, 'utf8')) : { bucket: BUCKET, binding: BINDING, files: {} });
 
+let lastError = '';
 /** is `<key>/.ok` in the bucket? (a few bytes downloaded) */
 function uploaded(key) {
   const tmp = mkdtempSync(join(tmpdir(), 'r2ok-'));
-  try { wrangler(['r2', 'object', 'get', `${BUCKET}/${key}/.ok`, where, '--file', join(tmp, 'ok')], { quiet: true }); return true; } catch { return false; } finally { rmSync(tmp, { recursive: true, force: true }); }
+  try { wrangler(['r2', 'object', 'get', `${BUCKET}/${key}/.ok`, where, '--file', join(tmp, 'ok')], { quiet: true }); return true; } catch (err) {
+    // keep wrangler's own reason (not found / no permission / bad token): `verify` prints it, so a CI failure says why
+    lastError = String(err.stderr || err.stdout || err.message || err).trim().split('\n').filter(Boolean).slice(-6).join('\n');
+    return false;
+  } finally { rmSync(tmp, { recursive: true, force: true }); }
 }
 
 if (cmd === 'sync') {
@@ -82,6 +87,10 @@ if (cmd === 'sync') {
   const missing = Object.entries(manifest.files).filter(([, f]) => !uploaded(f.key));
   const n = Object.keys(manifest.files).length;
   if (!n) { console.error('deploy/assets.json lists no files: run  npm run assets:sync'); process.exit(1); }
-  if (missing.length) { for (const [url, f] of missing) console.error(`NOT in R2 (${where.slice(2)}): ${url} -> ${f.key}`); process.exit(1); }
+  if (missing.length) {
+    for (const [url, f] of missing) console.error(`NOT in R2 (${where.slice(2)}): ${url} -> ${f.key}`);
+    if (lastError) console.error(`wrangler said (last check):\n${lastError}`);
+    process.exit(1);
+  }
   console.log(`all ${n} models in deploy/assets.json are in R2 (${where.slice(2)})`);
 }
