@@ -67,7 +67,7 @@ export default {
         ],
         tags: ['Claude Code', 'Python', 'PostgreSQL', 'JavaScript', 'React', 'FastAPI'],
         images: ['content/academic-advisor.webp'],
-        links: [],
+        links: [{ label: 'Live site', url: 'https://34-217-217-249.sslip.io' }],
       },
     ],
   },
