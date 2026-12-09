@@ -151,7 +151,7 @@ export default {
     ],
     skills: [                                               // groups of chips
       { group: 'Languages', items: ['Python', 'Swift', 'JavaScript', 'HTML', 'CSS', 'SQL'] },
-      { group: 'Tools', items: ['Claude Code', 'SwiftUI', 'React', 'PostgreSQL'] },
+      { group: 'Tools', items: ['Claude Code', 'SwiftUI', 'React', 'PostgreSQL', 'Blender', 'FastAPI'] },
     ],
     links: [
       { label: 'GitHub', url: 'https://github.com/kylesalgado1' },
