@@ -12,6 +12,12 @@
       "runtimeExecutable": "node",
       "runtimeArgs": ["kylemodel/web/serve.mjs"],
       "port": 5180
+    },
+    {
+      "name": "cloudflare-preview",
+      "runtimeExecutable": "node",
+      "runtimeArgs": ["node_modules/wrangler/bin/wrangler.js", "dev", "--port", "8787", "--ip", "127.0.0.1"],
+      "port": 8787
     }
   ]
 }

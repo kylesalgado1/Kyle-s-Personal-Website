@@ -18,6 +18,10 @@ __pycache__/
 # personal reference photos (kept private)
 kylemodel/reference/
 
+# Cloudflare production build (npm run build) and wrangler's local state
+dist/
+.wrangler/
+
 # OS / editor
 .DS_Store
 .claude/settings.local.json

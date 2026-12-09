@@ -1,0 +1,17 @@
+{
+  "name": "kyle-interactive-website",
+  "private": true,
+  "version": "1.0.0",
+  "description": "Production build + Cloudflare Workers Static Assets deploy of the interactive 3D portfolio (the site itself lives in kylemodel/ and sunset-environment/; local dev is unchanged: npm run serve --prefix kylemodel)",
+  "type": "module",
+  "scripts": {
+    "build": "node deploy/build-dist.mjs",
+    "preview": "wrangler dev --port 8787",
+    "deploy": "npm run build && wrangler deploy",
+    "deploy:dry": "npm run build && wrangler deploy --dry-run",
+    "serve": "npm run serve --prefix kylemodel"
+  },
+  "devDependencies": {
+    "wrangler": "^4.172.1"
+  }
+}

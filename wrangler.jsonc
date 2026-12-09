@@ -1,0 +1,17 @@
+// Cloudflare Workers Static Assets deploy of the Kyle portfolio.  Build first:  npm run build  (writes dist/)
+// then:  npx wrangler deploy   |   local production-like run:  npm run preview   (see deploy/README.md)
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "kyle-interactive-website",
+  // tiny Worker: only runs for requests that match no file in dist/ (it reassembles the one asset that is over the
+  // 25 MiB static-asset limit, sunset-environment.glb, at its original url)
+  "main": "deploy/worker.js",
+  "compatibility_date": "2026-12-01",
+  "assets": {
+    "directory": "./dist",
+    "binding": "ASSETS",
+    // a missing file is a real 404 (main.js falls back to the placeholder model on one): no SPA fallback
+    "not_found_handling": "none",
+    "html_handling": "auto-trailing-slash"
+  }
+}
