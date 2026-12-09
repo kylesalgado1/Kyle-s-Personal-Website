@@ -4,6 +4,11 @@
 // and the scenery follows (SkyTint). The panel keeps its pointer events to itself, so the camera's look-around (window
 // listeners in main.js) does not react to it.
 import { makeParams, swatchColors } from './sky_tint.js';
+import { createColorPicker } from './color_picker.js';
+
+// with a mouse (the same query in the CSS below) the custom swatch opens the page's own picker (color_picker.js: Grid,
+// Spectrum, Sliders); on a touch screen it opens the phone's native one, as before
+const FINE_POINTER = '(hover: hover) and (pointer: fine)';
 
 const CSS = `
 .km-sky { position: fixed; z-index: 4; right: calc(14px + env(safe-area-inset-right, 0px)); bottom: calc(12px + env(safe-area-inset-bottom, 0px));
@@ -40,6 +45,10 @@ const CSS = `
    The swatch button under it is the radio's keyboard stop: Enter / Space there open the picker with showPicker(). */
 .km-sky-cwrap input { position: absolute; inset: 0; z-index: 1; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer;
   border: 0; padding: 0; border-radius: 50%; -webkit-appearance: none; appearance: none; }
+/* with a mouse the swatch button takes the click and opens the page's own picker (color_picker.js) */
+@media ${FINE_POINTER} { .km-sky-cwrap input { pointer-events: none; } }
+/* the picker opens above the panel; in a short window (it would run off the top) beside it, to the left */
+@media (max-height: 640px) { .km-sky .km-cp { position: absolute; right: calc(100% + 10px); bottom: 0; } }
 .km-sky-plus { position: absolute; inset: 0; display: grid; place-items: center; font-size: 18px; font-weight: 300; color: #fff;
   text-shadow: 0 1px 3px rgba(0, 0, 0, .45); pointer-events: none; }
 .km-sky-note { margin: 9px 0 0; opacity: .62; font-size: 11px; }
@@ -83,7 +92,7 @@ export function createSkyColorUI({ tint, anchor, presets, before = null }) {
     const p = makeParams(preset, anchor);
     const b = el('button', 'km-sky-sw', { type: 'button', role: 'radio', 'aria-checked': 'false', 'aria-label': preset.name, title: preset.name, tabindex: '-1' });
     b.style.setProperty('--sky', skyOf(p));
-    b.addEventListener('click', () => pick(preset.id));
+    b.addEventListener('click', () => { picker.close(); pick(preset.id); });
     grid.appendChild(b);
     return { id: preset.id, name: preset.name, button: b };
   });
@@ -98,7 +107,18 @@ export function createSkyColorUI({ tint, anchor, presets, before = null }) {
   const input = el('input', '', { type: 'color', value: '#b9a3e3', tabindex: '-1', 'aria-hidden': 'true' });
   cwrap.append(custom, input);
   grid.appendChild(cwrap);
+  const fine = typeof matchMedia === 'function' ? matchMedia(FINE_POINTER) : { matches: false };
+  const currentHex = () => (/^#[0-9a-f]{6}$/.test(tint.target?.id ?? '') ? tint.target.id : input.value);
+  const picker = createColorPicker({
+    onInput: (hex) => pick(hex, 0.35),   // while dragging: follow quickly
+    onChange: (hex) => pick(hex),
+    onClose: () => custom.focus({ preventScroll: true }),
+  });
   custom.addEventListener('click', () => {
+    if (fine.matches) {
+      if (picker.isOpen) picker.close(); else picker.open(currentHex());
+      return;
+    }
     try { if (typeof input.showPicker === 'function') { input.showPicker(); return; } } catch { /* not allowed here: click() */ }
     input.click();
   });
@@ -115,7 +135,7 @@ export function createSkyColorUI({ tint, anchor, presets, before = null }) {
   const toggle = el('button', 'km-sky-toggle', { type: 'button', 'aria-label': 'Sky color', 'aria-expanded': 'false', 'aria-controls': 'km-sky-panel', title: 'Sky color' });
   const dot = el('span', 'km-sky-dot', { 'aria-hidden': 'true' });
   toggle.appendChild(dot);
-  root.append(panel, toggle);
+  root.append(picker.root, panel, toggle);
   if (before?.parentNode) before.parentNode.insertBefore(root, before); else document.body.appendChild(root);
 
   // the camera's look-around listens on the window: keep the panel's pointer events here
@@ -142,7 +162,7 @@ export function createSkyColorUI({ tint, anchor, presets, before = null }) {
     custom.setAttribute('aria-label', isCustom && hex ? `Custom color, ${hex}` : 'Custom color');
     if (isCustom) {
       custom.style.setProperty('--sky', skyOf(target));
-      if (hex) input.value = hex;
+      if (hex) { input.value = hex; picker.setColor(hex); }
     }
     name.textContent = preset ? preset.name : 'Custom';
     dot.style.setProperty('--sky', skyOf(target));
@@ -155,11 +175,13 @@ export function createSkyColorUI({ tint, anchor, presets, before = null }) {
   function setOpen(v, { focus = true } = {}) {
     open = v;
     panel.hidden = !v;
+    if (!v) picker.close();
     toggle.setAttribute('aria-expanded', v ? 'true' : 'false');
     if (v && focus) (items.find((x) => x.button.tabIndex === 0)?.button ?? custom).focus({ preventScroll: true });
   }
   toggle.addEventListener('click', () => setOpen(!open));
   document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && picker.isOpen) { e.preventDefault(); picker.close(); custom.focus({ preventScroll: true }); return; }
     if (e.key === 'Escape' && open) { e.preventDefault(); setOpen(false); toggle.focus({ preventScroll: true }); }   // consumed: the portfolio UI leaves it
   });
   document.addEventListener('pointerdown', (e) => { if (open && !root.contains(e.target)) setOpen(false, { focus: false }); });
@@ -175,7 +197,7 @@ export function createSkyColorUI({ tint, anchor, presets, before = null }) {
     e.preventDefault();
     const j = (i + step + stops.length) % stops.length;
     stops[j].focus({ preventScroll: true });
-    if (j < items.length) pick(items[j].id);
+    if (j < items.length) { picker.close(); pick(items[j].id); }
   });
 
   requestAnimationFrame(() => root.classList.add('km-in'));
