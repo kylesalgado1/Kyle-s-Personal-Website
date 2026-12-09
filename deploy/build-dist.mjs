@@ -6,19 +6,17 @@
 // ../kylemodel.glb, ../textures/..., ../../sunset-environment/...glb exactly as it does under web/serve.mjs):
 //
 //   dist/kylemodel/web/            the viewer (HTML, JS, hair_band.png, strands/, the content/ files content.js names)
-//   dist/kylemodel/kylemodel.glb   Kyle
 //   dist/kylemodel/textures/       the one equirect the ?noenv backdrop uses
 //   dist/kylemodel/node_modules/three/...   three.js: only the modules the viewer's import graph reaches
-//   dist/sunset-environment/       the desktop + phone environment GLBs
 //   dist/_redirects, _headers      "/" -> the portfolio; cache + security headers
-//   dist/_split.json               only when a file is over the 25 MiB limit (see below)
 //
-// Nothing here needs Blender: the GLBs and textures are the already-generated files. Nothing is rewritten: every file
-// is a byte-for-byte copy, except a file over Cloudflare's 25 MiB per-asset limit (sunset-environment.glb, 35.7 MiB),
-// which is cut into <=20 MiB parts that deploy/worker.js streams back together at the ORIGINAL url with the original
-// bytes. Dev-only things (serve.mjs and its /__capture endpoint, previews, .blend files, sources, tests, reference
-// photos, node_modules other than the three.js modules above, .git, _ws, turntable, ...) are never listed here, so
-// they cannot leak in.
+// The GLB models are NOT in dist/: they are gitignored and the desktop environment (35.7 MiB) is over Cloudflare's 25 MiB
+// per-asset limit. They live in R2 (npm run assets:sync uploads them, deploy/assets.json names the immutable key of each)
+// and deploy/worker.js serves them from R2 at their original URLs. The build only needs deploy/assets.json; it needs no
+// Blender and no model files (on a machine that has them it checks they still match the manifest).
+// Everything else is a byte-for-byte copy. Dev-only things (serve.mjs and its /__capture endpoint, previews, .blend
+// files, sources, tests, reference photos, node_modules other than the three.js modules above, .git, _ws, turntable,
+// ...) are never listed here, so they cannot leak in.
 //
 // Deterministic: dist/ is deleted first, files are processed in sorted order, nothing carries a timestamp, and the build
 // prints a tree hash (same inputs -> same hash). Hard-fails (non-zero exit) on: a missing required input (it names
@@ -35,8 +33,6 @@ const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const DIST = join(ROOT, 'dist');
 const MiB = 1024 * 1024;
 const ASSET_LIMIT = 25 * MiB;      // Cloudflare Workers Static Assets: max size of one asset (wrangler refuses >= this + 1 byte)
-const SPLIT_ABOVE = ASSET_LIMIT;   // a file bigger than the limit is served from parts
-const PART_SIZE = 20 * MiB;        // part size: comfortably under the limit
 const WEB = 'kylemodel/web';       // the site's entry directory: GET /kylemodel/web/
 
 // a failed or half-finished build must never leave a deployable dist/ behind (npm run deploy builds first, and this
@@ -77,13 +73,15 @@ const listFiles = (relDir) => readdirSync(abs(relDir), { withFileTypes: true })
 for (const f of listFiles(WEB)) if (/\.(js|html|png)$/.test(f)) add(`${WEB}/${f}`);
 for (const f of listFiles(`${WEB}/strands`)) if (/\.(json|bin)$/.test(f)) add(`${WEB}/strands/${f}`);
 
-// The GLBs are gitignored (*.glb in .gitignore): a Cloudflare build from a fresh git checkout does not have them unless
-// they were committed (see deploy/README.md). Missing ones are named so the cause is obvious.
-const GLB_HINT = '*.glb is gitignored: run the build on the machine that has the generated file, or commit it (deploy/README.md)';
-add('kylemodel/kylemodel.glb', { hint: GLB_HINT });
-add('sunset-environment/sunset-environment.glb', { hint: GLB_HINT });
-add('sunset-environment/sunset-environment.phone.glb', { hint: GLB_HINT });
-add(`${WEB}/placeholder.glb`, { optional: true, hint: 'only the fallback shown when kylemodel.glb is missing' });
+// The GLB models come from R2 (deploy/assets.json). The manifest must exist, and a local copy of a model (the machine
+// that generated it) must still match it, or the deploy would serve an older model than the one on disk.
+let models = {};
+try { models = JSON.parse(readFileSync(abs('deploy/assets.json'), 'utf8')).files || {}; } catch { fail('deploy/assets.json is missing or unreadable: run  npm run assets:sync  (uploads the models to R2 and writes it)'); }
+if (!Object.keys(models).length && !errors.length) fail('deploy/assets.json lists no models: run  npm run assets:sync');
+for (const [url, m] of Object.entries(models)) {
+  const local = abs(url.slice(1));
+  if (existsSync(local) && fileSha256(local) !== m.sha256) fail(`${url.slice(1)} on disk differs from deploy/assets.json: run  npm run assets:sync  (uploads the new model and updates the manifest)`);
+}
 add('kylemodel/textures/env_sky_light_equirect.png');   // main.js NOENV_SKY (the ?noenv backdrop)
 
 // content/: exactly the files the site's own code names ('content/<file>' in content.js etc.), so a stray draft image or
@@ -165,36 +163,14 @@ if (errors.length) done();
 // ------------------------------------------------------------------------------------------------ build dist/
 mkdirSync(DIST, { recursive: true });
 
-const manifest = [];   // { path, size, sha256, parts? } (what the site's URL space holds; a split file is one entry)
-const splits = {};
-const MIME = { '.glb': 'model/gltf-binary' };
+const manifest = [];   // { path, size, sha256 } of every file copied into dist/
 for (const rel of [...plan.keys()].sort()) {
   const { src } = plan.get(rel);
-  const size = statSync(src).size;
   const dest = join(DIST, ...rel.split('/'));
   mkdirSync(dirname(dest), { recursive: true });
-  const digest = fileSha256(src);
-  if (size <= SPLIT_ABOVE) {
-    copyFileSync(src, dest);
-    manifest.push({ path: rel, size, sha256: digest });
-    continue;
-  }
-  // over the per-asset limit: byte-for-byte parts, reassembled by deploy/worker.js at this same url
-  const parts = [], fd = openSync(src, 'r');
-  try {
-    for (let off = 0, i = 0; off < size; off += PART_SIZE, i++) {
-      const len = Math.min(PART_SIZE, size - off), buf = Buffer.alloc(len);
-      if (readSync(fd, buf, 0, len, off) !== len) throw new Error(`short read of ${rel}`);
-      const partRel = `${rel}.part-${String(i).padStart(3, '0')}`;
-      writeFileSync(join(DIST, ...partRel.split('/')), buf);
-      parts.push({ path: '/' + partRel, size: len, sha256: sha256(buf) });
-    }
-  } finally { closeSync(fd); }
-  const ext = rel.slice(rel.lastIndexOf('.'));
-  splits['/' + rel] = { size, sha256: digest, type: MIME[ext] || 'application/octet-stream', parts };
-  manifest.push({ path: rel, size, sha256: digest, parts: parts.length });
+  copyFileSync(src, dest);
+  manifest.push({ path: rel, size: statSync(src).size, sha256: fileSha256(src) });
 }
-if (Object.keys(splits).length) writeFileSync(join(DIST, '_split.json'), JSON.stringify({ version: 1, files: splits }, null, 2) + '\n');
 
 // the domain root loads the portfolio. A redirect (not a rewrite) because the page's relative URLs (./main.js,
 // ../node_modules/three/..., ../../sunset-environment/...) need the /kylemodel/web/ base, as under web/serve.mjs.
@@ -206,7 +182,7 @@ writeFileSync(join(DIST, '_redirects'), [
   '',
 ].join('\n'));
 // Security headers only. Caching stays Cloudflare's default (every file revalidates with its ETag), so a deploy is picked
-// up at once and the JS can never run against a stale model. (A split file's headers come from deploy/worker.js.)
+// up at once and the JS can never run against a stale model. (The R2 models' headers come from deploy/worker.js.)
 writeFileSync(join(DIST, '_headers'), [
   '/*',
   '  X-Content-Type-Options: nosniff',
@@ -227,7 +203,7 @@ for (const f of all) if (f.size > ASSET_LIMIT) fail(`dist/${f.rel} is ${fmt(f.si
 for (const f of all) if (/(^|\/)(\.|serve\.mjs|__capture)/.test(f.rel) || /\.(blend1?|py|npz|md|log|map)$/.test(f.rel)) fail(`dist/${f.rel} is dev-only and must not ship`);
 
 // 2. every runtime reference in the shipped code resolves inside dist/ (the dev-server tree and dist/ have the same layout)
-const inDist = (rel) => plan.has(rel) || Boolean(splits['/' + rel]);
+const inDist = (rel) => plan.has(rel) || Boolean(models['/' + rel]);   // a file in dist/, or a model the Worker serves from R2
 for (const rel of [...plan.keys()].filter((r) => r.startsWith(`${WEB}/`) && /\.(js|html)$/.test(r))) {
   const raw = readFileSync(abs(rel), 'utf8'), text = rel.endsWith('.js') ? stripComments(raw) : raw, base = posix.dirname(rel);
   const resolveRel = (spec, from) => posix.normalize(posix.join(from, spec.split(/[?#]/)[0]));
@@ -274,9 +250,9 @@ done();
 const treeHash = sha256(manifest.map((f) => `${f.path}\0${f.sha256}`).join('\n') + '\n' + all.filter((f) => f.rel.startsWith('_')).map((f) => `${f.rel}\0${fileSha256(f.path)}`).join('\n'));
 console.log(`dist/ built from ${plan.size} files -> ${all.length} deployed assets\n`);
 for (const f of manifest) {
-  const note = f.parts ? `  (split into ${f.parts} parts, served whole at this URL by deploy/worker.js)` : '';
-  console.log(`${fmt(f.size).padStart(11)}  ${f.path}${note}`);
+  console.log(`${fmt(f.size).padStart(11)}  ${f.path}`);
 }
+for (const [url, m] of Object.entries(models)) console.log(`${fmt(m.size).padStart(11)}  ${url.slice(1)}  (R2: ${m.key}, served by deploy/worker.js)`);
 const total = all.reduce((s, f) => s + f.size, 0), biggest = all.reduce((a, f) => (f.size > a.size ? f : a), all[0]);
 console.log(`\n${all.length} assets, ${fmt(total)} total; largest asset ${fmt(biggest.size)} (${biggest.rel}); limit ${fmt(ASSET_LIMIT)} per asset`);
 console.log(`tree sha256 ${treeHash}`);

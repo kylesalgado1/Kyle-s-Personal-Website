@@ -1,0 +1,30 @@
+{
+  "bucket": "kyle-site-assets",
+  "binding": "MODELS",
+  "files": {
+    "/kylemodel/kylemodel.glb": {
+      "key": "glb/01f401c6cb781767/kylemodel.glb",
+      "sha256": "01f401c6cb781767a9eb18da1981a5e25256c15bbfc1d93d47a4434eef843aa0",
+      "size": 2936312,
+      "type": "model/gltf-binary"
+    },
+    "/kylemodel/web/placeholder.glb": {
+      "key": "glb/66bfa2cf5a98db67/placeholder.glb",
+      "sha256": "66bfa2cf5a98db6711823be84c2f2719fa0e66c79c4fbbfafe2e3c877317aa9b",
+      "size": 550412,
+      "type": "model/gltf-binary"
+    },
+    "/sunset-environment/sunset-environment.glb": {
+      "key": "glb/c368705c0a259db3/sunset-environment.glb",
+      "sha256": "c368705c0a259db3946f01c9696cd80817281fb07ca26a43feb41ba7782792fe",
+      "size": 37393580,
+      "type": "model/gltf-binary"
+    },
+    "/sunset-environment/sunset-environment.phone.glb": {
+      "key": "glb/c5423cb91fd4ef5e/sunset-environment.phone.glb",
+      "sha256": "c5423cb91fd4ef5e2879e11141098dc300f5832cae3eb85eece866942e2b464f",
+      "size": 25423788,
+      "type": "model/gltf-binary"
+    }
+  }
+}

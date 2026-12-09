@@ -3,9 +3,11 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "kyle-interactive-website",
-  // tiny Worker: only runs for requests that match no file in dist/ (it reassembles the one asset that is over the
-  // 25 MiB static-asset limit, sunset-environment.glb, at its original url)
+  // tiny Worker: only runs for requests that match no file in dist/. It serves the GLB models from R2 at their original
+  // urls (the models are gitignored and the desktop environment is over the 25 MiB static-asset limit)
   "main": "deploy/worker.js",
+  // npm run assets:sync uploads the models; deploy/assets.json says which immutable key each url uses
+  "r2_buckets": [{ "binding": "MODELS", "bucket_name": "kyle-site-assets" }],
   "compatibility_date": "2026-12-01",
   "assets": {
     "directory": "./dist",

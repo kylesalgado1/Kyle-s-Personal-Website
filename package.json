@@ -6,8 +6,12 @@
   "type": "module",
   "scripts": {
     "build": "node deploy/build-dist.mjs",
-    "preview": "wrangler dev --port 8787",
-    "deploy": "npm run build && wrangler deploy",
+    "assets:sync": "node deploy/assets.mjs sync",
+    "assets:verify": "node deploy/assets.mjs verify",
+    "assets:local": "node deploy/assets.mjs sync --local",
+    "preview": "npm run assets:local && npm run build && wrangler dev --port 8787",
+    "deploy": "npm run assets:sync && npm run build && wrangler deploy",
+    "deploy:ci": "node deploy/assets.mjs verify && npm run build && wrangler deploy",
     "deploy:dry": "npm run build && wrangler deploy --dry-run",
     "serve": "npm run serve --prefix kylemodel"
   },
