@@ -80,6 +80,19 @@ const CSS = `
 .kp[data-state]:not([data-state="title"]) .kp-badge { opacity: 1; transform: none; transition-delay: .5s, .5s, 0s; }
 .kp[data-state="title"] .kp-badge { pointer-events: none; }
 
+/* ------------------------------------------------ résumé link (top right, always there: the plain page opens in a new tab) */
+.kp-resume { position: absolute; right: max(18px, env(safe-area-inset-right, 0px)); top: max(14px, env(safe-area-inset-top, 0px)); pointer-events: auto; cursor: pointer;
+  display: inline-flex; align-items: center; gap: .5em; padding: 9px 16px 10px; border-radius: 18px 14px 20px 14px; text-decoration: none;
+  font-size: 13px; font-weight: 700; letter-spacing: .14em; text-transform: uppercase; line-height: 1.2; color: #fff;
+  background: rgb(var(--kp-badge) / .3); border: 1px solid rgb(var(--kp-glow) / .3); -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px);
+  box-shadow: 0 6px 20px rgb(var(--kp-deep) / .25), inset 0 1px 0 rgba(255, 255, 255, .16);
+  opacity: 0; transform: translateY(-10px); animation: kp-resume-in .6s ease 1.2s forwards; transition: background .2s ease, transform .2s ease; }
+.kp-resume svg { width: 14px; height: 14px; flex: none; opacity: .85; }
+.kp-resume:hover { background: rgb(var(--kp-badge) / .5); transform: translateY(-1px); }
+@keyframes kp-resume-in { to { opacity: 1; transform: none; } }
+/* a section panel on a wide screen starts below it */
+.kp[data-state="section"] .kp-panel { top: max(calc(4vh + 44px), 66px); }
+
 /* ------------------------------------------------ the 3D menu */
 .kp-menu { position: absolute; left: 57%; top: 52%; width: min(420px, 35vw); transform: translateY(-50%); perspective: 720px; perspective-origin: 0% 50%; }
 .kp-stack { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: clamp(12px, 2.2vh, 22px); transform-style: preserve-3d;
@@ -192,6 +205,12 @@ const CSS = `
   .kp-panel { left: max(8px, env(safe-area-inset-left, 0px)); right: max(8px, env(safe-area-inset-right, 0px));
     top: max(8px, env(safe-area-inset-top, 0px)); bottom: max(8px, env(safe-area-inset-bottom, 0px)); width: auto; z-index: 3; border-radius: 18px; }
   .kp[data-state="section"]:not([data-state="title"]) .kp-badge { opacity: 0; pointer-events: none; }
+  .kp[data-state="section"] .kp-resume { display: none; }
+  .kp[data-state="section"] .kp-panel { top: max(8px, env(safe-area-inset-top, 0px)); }
+  /* the centred title and the badge use the whole top edge of a portrait screen: the button moves to the bottom-left corner,
+     level with the sky button */
+  .kp-resume { top: auto; right: auto; left: max(14px, env(safe-area-inset-left, 0px)); bottom: calc(14px + env(safe-area-inset-bottom, 0px));
+    padding: 10px 15px 11px; font-size: 12px; letter-spacing: .12em; transform: translateY(10px); }
   .kp-body { padding: 18px 18px 72px; }      /* the last line scrolls clear of the sky button */
   .kp-tab { padding: 7px 8px; font-size: 12.5px; }
   .kp-head { padding: 8px 8px 8px 10px; }
@@ -208,6 +227,7 @@ const CSS = `
   .kp-tab { padding-top: 11px; padding-bottom: 11px; }   /* taller only: the portrait tabs keep their narrow sides */
   .kp-link { padding: 10px 15px; }
   .kp-badge { padding: 10px 16px 11px; }
+  .kp-resume { padding: 12px 16px 13px; }
   .kp-lb-btn { width: 52px; height: 52px; margin-top: -26px; }
   .kp-lb-close { margin: 0; top: max(3vh, calc(env(safe-area-inset-top, 0px) + 8px)); right: max(3vw, calc(env(safe-area-inset-right, 0px) + 8px)); }
   .kp-lb-prev { left: max(3vw, env(safe-area-inset-left, 0px)); } .kp-lb-next { right: max(3vw, env(safe-area-inset-right, 0px)); }
@@ -223,7 +243,9 @@ const CSS = `
 @media (max-height: 500px) and (min-aspect-ratio: 19/20) and (pointer: coarse) {
   .kp-title { top: max(3vh, 10px); }
   .kp-name { font-size: clamp(28px, 6vw, 48px); }
-  .kp-panel { top: max(10px, env(safe-area-inset-top, 0px)); bottom: max(10px, env(safe-area-inset-bottom, 0px)); right: max(12px, env(safe-area-inset-right, 0px)); }
+  .kp[data-state="section"] .kp-panel { top: max(10px, env(safe-area-inset-top, 0px)); bottom: max(10px, env(safe-area-inset-bottom, 0px)); right: max(12px, env(safe-area-inset-right, 0px)); }
+  .kp[data-state="section"] .kp-resume { display: none; }
+  .kp-resume { right: max(12px, env(safe-area-inset-right, 0px)); }
   .kp-body { padding: 16px 18px 72px; }
   .kp-body h2 { font-size: 26px; }
   .kp-menu { width: min(300px, 30vw); top: 54%; }
@@ -232,6 +254,7 @@ const CSS = `
 }
 @media (prefers-reduced-motion: reduce) {
   .kp *, .kp *::after { transition-duration: .01s !important; transition-delay: 0s !important; animation: none !important; }
+  .kp-resume { opacity: 1; transform: none; }
 }
 `;
 
@@ -325,6 +348,9 @@ export function createPortfolioUI({ content = {}, before = null, hooks = {} } = 
     el('span', 'kp-title-in', {}, el('span', 'kp-name', { text: name }), tagline ? el('span', 'kp-tag', { text: tagline }) : null, hint));
   const badge = el('button', 'kp-badge', { type: 'button', 'aria-label': 'Back to the title' },
     el('b', '', { text: name }), tagline ? el('span', '', { text: tagline }) : null);
+
+  const resume = el('a', 'kp-resume', { href: 'resume.html', target: '_blank', rel: 'noopener', 'aria-label': 'Résumé (opens in a new tab)' },
+    el('span', '', { text: 'Résumé' }));
 
   // ---- menu
   const items = {};
@@ -464,7 +490,7 @@ export function createPortfolioUI({ content = {}, before = null, hooks = {} } = 
     return h;
   }
 
-  root.append(title, badge, menu, panel);
+  root.append(title, badge, resume, menu, panel);
   // the lightbox in its own layer above everything (the sky picker included)
   const lbRoot = el('div', 'kp kp-lbroot', {}, lightbox);
   if (str(theme.accent)) lbRoot.style.setProperty('--kp-accent', str(theme.accent));
