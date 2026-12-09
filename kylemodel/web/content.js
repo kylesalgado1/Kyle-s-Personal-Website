@@ -42,7 +42,7 @@ export default {
       {
         title: 'Wait It Out',
         subtitle: 'iOS commute planner',
-        dates: 'Aug 2026 – Dec 2028',
+        dates: 'Aug 2026 – Dec 2026',
         description: 'An iOS app for planning commutes around scheduled activities and my preferred arrival time.',
         highlights: [
           'Developed an iOS interface for planning commutes on scheduled activities and the user\'s preferred arrival time.',
@@ -57,7 +57,7 @@ export default {
       {
         title: 'Academic AI Advisor',
         subtitle: 'Degree planning web app',
-        dates: 'May 2026 – Dec 2028',
+        dates: 'May 2026 – Dec 2026',
         description: 'An academic planning application that helps students look up degree requirements, log course completion and organize roadmaps for their track.',
         highlights: [
           'Developed an academic planning application that helps students look up degree requirements, log course completion, and organize roadmaps based on the student\'s track.',
