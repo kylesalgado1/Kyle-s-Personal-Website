@@ -172,11 +172,10 @@ for (const rel of [...plan.keys()].sort()) {
   manifest.push({ path: rel, size: statSync(src).size, sha256: fileSha256(src) });
 }
 
-// the domain root loads the portfolio. A redirect (not a rewrite) because the page's relative URLs (./main.js,
-// ../node_modules/three/..., ../../sunset-environment/...) need the /kylemodel/web/ base, as under web/serve.mjs.
+// the domain root is the portfolio, served by deploy/worker.js with a <base> (the page's relative URLs (./main.js,
+// ../node_modules/three/..., ../kylemodel.glb) need the /kylemodel/web/ base).
 writeFileSync(join(DIST, '_redirects'), [
-  '# the domain root opens the interactive portfolio (same targets as the dev server: web/serve.mjs)',
-  '/ /kylemodel/web/ 302',
+  '# "/" itself is served by deploy/worker.js (the portfolio page with a <base>, no redirect); these two match the dev server',
   '/kylemodel /kylemodel/web/ 302',
   '/kylemodel/ /kylemodel/web/ 302',
   '',

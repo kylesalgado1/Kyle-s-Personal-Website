@@ -9,11 +9,30 @@
 // fallback on purpose: a missing model must stay a 404, which main.js relies on to fall back to the placeholder).
 import manifest from './assets.json';
 
+// The portfolio page is served at the domain root "/" (no redirect, so the address bar stays "kylesalgado.com"). The page
+// lives at /kylemodel/web/ and everything it loads is relative to that folder (./main.js, ../node_modules/three, ../kylemodel.glb,
+// content/...), so the HTML is sent with <base href="/kylemodel/web/"> and every URL resolves exactly as before.
+// One side effect of <base>: Safari and Firefox resolve an SVG paint reference like fill="url(#id)" against it, which would break
+// the loading screen's hills, so those two references are made absolute (the document's own URL + #id).
+async function serveRoot(request, env, url) {
+  const res = await env.ASSETS.fetch(new URL('/kylemodel/web/', url));
+  if (!res.ok) return res;
+  const self = (url.pathname + url.search).replace(/[()'"\s]/g, (c) => encodeURIComponent(c));
+  const headers = new Headers(res.headers);
+  headers.delete('Content-Length'); headers.delete('ETag');
+  headers.set('Cache-Control', 'public, max-age=0, must-revalidate');
+  return new HTMLRewriter()
+    .on('head', { element(el) { el.prepend('<base href="/kylemodel/web/">', { html: true }); } })
+    .on('path', { element(el) { const f = el.getAttribute('fill'); if (f && f.startsWith('url(#')) el.setAttribute('fill', 'url(' + self + f.slice(4)); } })
+    .transform(new Response(request.method === 'HEAD' ? null : res.body, { status: 200, headers }));
+}
+
 export default {
   async fetch(request, env) {
     if (request.method !== 'GET' && request.method !== 'HEAD') return env.ASSETS.fetch(request);   // the assets binding answers 405/404
     let path;
     try { path = decodeURIComponent(new URL(request.url).pathname); } catch { return new Response('bad path', { status: 400 }); }
+    if (path === '/') return serveRoot(request, env, new URL(request.url));
     const entry = manifest.files[path];
     if (!entry) return env.ASSETS.fetch(request);
 

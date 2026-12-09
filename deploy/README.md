@@ -3,8 +3,7 @@
 The repo root is the project root. `npm run build` writes `dist/` (code, textures, content images, three.js: 8.9 MiB);
 the four GLB models live in a Cloudflare **R2** bucket (`kyle-site-assets`) and a tiny Worker (`deploy/worker.js`) serves
 them at their original URLs (`/kylemodel/kylemodel.glb`, `/sunset-environment/sunset-environment.glb`, ...), byte for
-byte, with Content-Length, ETag and conditional requests (always the whole file, never a 206: three.js's loader rejects one). The site code is unchanged. The domain root (`/`)
-redirects to the portfolio at `/kylemodel/web/`, as the dev server does. Local development is unchanged
+byte, with Content-Length, ETag and conditional requests (always the whole file, never a 206: three.js's loader rejects one). The site code is unchanged. The domain root (`/`) serves the portfolio page directly (the Worker adds `<base href="/kylemodel/web/">` so every relative URL resolves as before; the address bar stays `kylesalgado.com`); `/kylemodel/web/` still works too. Local development is unchanged
 (`npm run serve --prefix kylemodel` -> http://localhost:5180/kylemodel/web/).
 
 Why R2: `*.glb` is gitignored (kept that way) and the desktop environment is 35.7 MiB, over Cloudflare's 25 MiB static-asset
