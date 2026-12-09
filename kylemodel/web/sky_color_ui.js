@@ -31,12 +31,15 @@ const CSS = `
 .km-sky-grid { display: grid; grid-template-columns: repeat(4, 34px); gap: 10px; }
 .km-sky-sw, .km-sky-custom { position: relative; width: 34px; height: 34px; padding: 0; border-radius: 50%; cursor: pointer; border: 0;
   background: var(--sky); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .3); transition: transform .15s ease, box-shadow .15s ease; }
-.km-sky-sw:hover, .km-sky-custom:hover { transform: scale(1.08); }
+.km-sky-sw:hover, .km-sky-cwrap:hover .km-sky-custom { transform: scale(1.08); }
 .km-sky-sw[aria-checked="true"] { box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .3), 0 0 0 2px rgba(30, 20, 32, .9), 0 0 0 4px #fff; }
 .km-sky-cwrap { position: relative; width: 34px; height: 34px; }
 .km-sky-custom { background: var(--sky, conic-gradient(from 200deg, #ff8fb0, #ffc48a, #f5e98a, #9fe0b0, #8ad0f5, #a59cf5, #e59cf0, #ff8fb0)); }
-/* the native colour input, invisible, under the custom swatch (the picker opens there); the swatch button opens it */
-.km-sky-cwrap input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; pointer-events: none; border: 0; padding: 0; }
+/* the native colour input, invisible, over the custom swatch: a tap or click lands on the input itself, the one way iOS
+   Safari opens its colour picker (there showPicker() / click() from the swatch button open nothing, and throw nothing).
+   The swatch button under it is the radio's keyboard stop: Enter / Space there open the picker with showPicker(). */
+.km-sky-cwrap input { position: absolute; inset: 0; z-index: 1; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer;
+  border: 0; padding: 0; border-radius: 50%; -webkit-appearance: none; appearance: none; }
 .km-sky-plus { position: absolute; inset: 0; display: grid; place-items: center; font-size: 18px; font-weight: 300; color: #fff;
   text-shadow: 0 1px 3px rgba(0, 0, 0, .45); pointer-events: none; }
 .km-sky-note { margin: 9px 0 0; opacity: .62; font-size: 11px; }
@@ -101,6 +104,9 @@ export function createSkyColorUI({ tint, anchor, presets, before = null }) {
   });
   input.addEventListener('input', () => pick(input.value, 0.35));   // while dragging in the picker: follow quickly
   input.addEventListener('change', () => pick(input.value));
+  // a tap / click focuses the input, which is not one of the arrow keys' stops: hand the focus back to the swatch button
+  // (with a ring only when a keyboard is in use) once the picker is done
+  input.addEventListener('change', () => { if (document.activeElement === input) custom.focus({ preventScroll: true }); });
 
   const note = el('p', 'km-sky-note');
   note.textContent = 'Same brightness. The light on Kyle follows the sky.';
