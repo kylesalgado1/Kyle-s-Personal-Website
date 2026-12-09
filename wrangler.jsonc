@@ -8,6 +8,8 @@
   "main": "deploy/worker.js",
   // npm run assets:sync uploads the models; deploy/assets.json says which immutable key each url uses
   "r2_buckets": [{ "binding": "MODELS", "bucket_name": "kyle-site-assets" }],
+  // the site's own domain (Cloudflare creates the DNS record and certificate on deploy)
+  "routes": [{ "pattern": "kylesalgado.com", "custom_domain": true }],
   "compatibility_date": "2026-12-01",
   "assets": {
     "directory": "./dist",
