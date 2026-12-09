@@ -55,7 +55,7 @@ function uploaded(key) {
   const tmp = mkdtempSync(join(tmpdir(), 'r2ok-'));
   try { wrangler(['r2', 'object', 'get', `${BUCKET}/${key}/.ok`, where, '--file', join(tmp, 'ok')], { quiet: true }); return true; } catch (err) {
     // keep wrangler's own reason (not found / no permission / bad token): `verify` prints it, so a CI failure says why
-    lastError = String(err.stderr || err.stdout || err.message || err).trim().split('\n').filter(Boolean).slice(-6).join('\n');
+    if (!lastError) lastError = String(err.stderr || err.stdout || err.message || err).trim();   // the first failure, whole
     return false;
   } finally { rmSync(tmp, { recursive: true, force: true }); }
 }
@@ -89,7 +89,7 @@ if (cmd === 'sync') {
   if (!n) { console.error('deploy/assets.json lists no files: run  npm run assets:sync'); process.exit(1); }
   if (missing.length) {
     for (const [url, f] of missing) console.error(`NOT in R2 (${where.slice(2)}): ${url} -> ${f.key}`);
-    if (lastError) console.error(`wrangler said (last check):\n${lastError}`);
+    if (lastError) console.error(`wrangler said (first failing check):\n${lastError}`);
     process.exit(1);
   }
   console.log(`all ${n} models in deploy/assets.json are in R2 (${where.slice(2)})`);

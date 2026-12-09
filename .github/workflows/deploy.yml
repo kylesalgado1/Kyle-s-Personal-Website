@@ -34,3 +34,13 @@ jobs:
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      # on a failure: which account and bucket did this job reach? (the repository is public: no ids, emails or names here,
+      # only a hash of the account id to compare with  printf %s <id> | shasum -a 256 | cut -c1-16  on your machine)
+      - name: Diagnose (on failure)
+        if: failure()
+        run: |
+          printf 'account id: %s chars, sha256 %s\n' "${#CLOUDFLARE_ACCOUNT_ID}" "$(printf %s "$CLOUDFLARE_ACCOUNT_ID" | sha256sum | cut -c1-16)"
+          npx wrangler r2 bucket info kyle-site-assets 2>&1 | grep -E 'created|object_count|bucket_size|ERROR' || true
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
