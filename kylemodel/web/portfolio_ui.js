@@ -57,9 +57,10 @@ const CSS = `
 .kp-name { display: block; font-size: clamp(34px, 6.4vw, 88px); line-height: 1; font-weight: 800; letter-spacing: .02em;
   text-shadow: 0 2px 0 rgb(var(--kp-shade) / .35), 0 6px 26px rgb(var(--kp-shade-2) / .45); transform: translateZ(30px); }
 .kp-tag { display: block; margin-top: .55em; font-size: clamp(13px, 1.5vw, 20px); font-weight: 600; letter-spacing: .32em; text-transform: uppercase;
-  opacity: .92; text-shadow: 0 2px 12px rgb(var(--kp-shade-2) / .55); transform: translateZ(14px); }
+  opacity: .92; text-shadow: 0 2px 12px rgb(var(--kp-shade-2) / .55), 0 1px 4px rgb(20 40 64 / var(--kp-day, 0)); transform: translateZ(14px); }
 .kp-hint { display: inline-flex; align-items: center; gap: .5em; margin-top: 1.3em; padding: .45em 1.1em; border-radius: 999px; font-size: clamp(12px, 1.1vw, 14px);
   font-weight: 600; letter-spacing: .12em; text-transform: uppercase; background: rgb(var(--kp-glow) / .16); border: 1px solid rgba(255, 255, 255, .32);
+  box-shadow: inset 0 0 0 2em rgb(20 40 64 / calc(.58 * var(--kp-day, 0)));
   -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px); transition: background .25s ease, transform .25s ease; }
 .kp-hint::after { content: "›"; font-size: 1.35em; line-height: .8; animation: kp-nudge 1.6s ease-in-out infinite; }
 .kp-title:hover .kp-hint, .kp-title:focus-visible .kp-hint { background: rgb(var(--kp-glow) / .3); transform: translateY(-1px); }
@@ -607,8 +608,9 @@ export function createPortfolioUI({ content = {}, before = null, hooks = {} } = 
       root.style.setProperty('--ly', y.toFixed(4));
     },
     /** Follow the sky's colour: `grade` maps an sRGB colour (0-255) to the sky's graded one; null: the original colours. */
-    tint(grade) {
+    tint(grade, overcast = 0) {
       const vars = Object.entries(PALETTE).map(([k, c]) => [`--kp-${k}`, (grade ? grade(c) : c).map(Math.round).join(' ')]);
+      vars.push(['--kp-day', overcast.toFixed(3)]);
       if (accentRgb) vars.push(['--kp-accent', `rgb(${(grade ? grade(accentRgb) : accentRgb).map(Math.round).join(' ')})`]);
       const key = vars.map((v) => v[1]).join(',');
       if (key === tintKey) return;

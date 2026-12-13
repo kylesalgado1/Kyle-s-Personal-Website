@@ -8,41 +8,65 @@
 // onChange once it is chosen. setColor() from outside does not report back.
 import { oklabToLinear, linearToSrgb } from './sky_tint.js';
 
+// One grey row followed by a row per OKLCH lightness, with one column per hue.
+const HUES = [
+  ['Cyan', 215], ['Blue', 252], ['Indigo', 280], ['Violet', 305], ['Magenta', 335], ['Red', 25],
+  ['Orange', 48], ['Amber', 68], ['Gold', 88], ['Yellow', 105], ['Lime', 125], ['Green', 145],
+];
+const SHADES = [0.3, 0.39, 0.48, 0.57, 0.66, 0.75, 0.83, 0.9, 0.955];
+const COLS = HUES.length, ROWS = 1 + SHADES.length;
+
 const CSS = `
-.km-cp { width: 292px; box-sizing: border-box; padding: 11px 14px 13px; border-radius: 16px; color: #f3dcea;
+/* One centered track for the header, tabs, active view and preview. Round the
+   available width once so each column gets a whole number of device pixels. */
+.km-cp { display: grid; justify-content: center; grid-template-columns: minmax(0, 1fr);
+  width: 292px; box-sizing: border-box; padding: 11px 13px 13px; border-radius: 16px; color: #f3dcea;
   background: rgba(30, 20, 32, .62); border: 1px solid rgba(255, 236, 248, .2); box-shadow: 0 10px 34px rgba(16, 6, 20, .45);
   -webkit-backdrop-filter: blur(16px) saturate(1.25); backdrop-filter: blur(16px) saturate(1.25);
   transform-origin: bottom right; transition: opacity .18s ease, transform .18s ease; pointer-events: auto;
-  max-width: calc(100vw - 28px); max-height: calc(100vh - 24px); overflow: auto; }
-.km-cp[hidden] { display: block; visibility: hidden; opacity: 0; transform: translateY(6px) scale(.97); pointer-events: none; }
+  max-width: calc(100vw - 28px); max-height: calc(100vh - 24px); overflow: auto; z-index: 1; }
+@supports (width: round(down, 100%, 1px)) {
+  .km-cp { grid-template-columns: round(down, 100%, calc(${COLS}px / var(--dpr, 1))); }
+}
+.km-cp[hidden] { display: grid; visibility: hidden; opacity: 0; transform: translateY(6px) scale(.97); pointer-events: none; }
 .km-cp-head { display: grid; grid-template-columns: 28px 1fr 28px; align-items: center; margin: 0 0 9px; }
 .km-cp-title { grid-column: 2; text-align: center; font-weight: 600; letter-spacing: .02em; }
 .km-cp-close { grid-column: 3; width: 28px; height: 28px; padding: 0; border-radius: 50%; border: 0; cursor: pointer; display: grid;
   place-items: center; background: rgba(255, 236, 248, .12); color: inherit; font-size: 17px; line-height: 1; }
 .km-cp-close:hover { background: rgba(255, 236, 248, .22); }
-.km-cp-tabs { display: grid; grid-template-columns: repeat(3, 1fr); gap: 2px; padding: 2px; margin: 0 0 11px; border-radius: 9px;
+.km-cp-tabs { display: grid; grid-template-columns: 1fr minmax(8ch, 1fr) 1fr; gap: 2px; padding: 2px; margin: 0 0 11px; border-radius: 9px;
   background: rgba(255, 236, 248, .1); }
 .km-cp-tab { padding: 5px 0; border: 0; border-radius: 7px; cursor: pointer; background: transparent; color: inherit; opacity: .75;
   transition: background .15s ease, opacity .15s ease; }
 .km-cp-tab:hover { opacity: 1; }
 .km-cp-tab[aria-selected="true"] { background: rgba(255, 236, 248, .9); color: #2a1a2a; opacity: 1; font-weight: 600; }
 .km-cp :focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
+.km-cp-view { width: 100%; aspect-ratio: ${COLS} / ${ROWS}; min-width: 0; min-height: 0; }
 .km-cp-view[hidden] { display: none; }
-.km-cp-grid { display: grid; grid-template-columns: repeat(12, 1fr); width: 264px; height: 220px; border-radius: 10px; overflow: hidden; }
-.km-cp-cell { position: relative; padding: 0; border: 0; margin: 0; cursor: pointer; background: var(--c); }
-.km-cp-cell[aria-checked="true"] { z-index: 1; box-shadow: inset 0 0 0 2px #fff, 0 0 0 1px rgba(0, 0, 0, .35); }
-.km-cp .km-cp-cell:focus-visible { z-index: 2; outline: 2px dashed #fff; outline-offset: -1px; box-shadow: 0 0 0 2px rgba(0, 0, 0, .5); }
-.km-cp-spec { position: relative; width: 264px; height: 220px; border-radius: 10px; cursor: crosshair; touch-action: none;
+.km-cp-grid, .km-cp-spec, .km-cp-sliders, .km-cp-spec canvas { width: 100%; height: 100%; }
+.km-cp-grid { display: grid; grid-template-columns: repeat(${COLS}, minmax(0, 1fr));
+  grid-template-rows: repeat(${ROWS}, minmax(0, 1fr)); gap: 0; border-radius: 10px; overflow: hidden;
+  background-size: 100% 100%; background-repeat: no-repeat; image-rendering: pixelated; image-rendering: crisp-edges; }
+.km-cp-cell { -webkit-appearance: none; appearance: none; min-width: 0; min-height: 0; padding: 0; border: 0;
+  border-radius: 0; margin: 0; cursor: pointer; background: transparent; }
+/* Let the inset ring follow the grid's curve on just the four outside corners. */
+.km-cp-cell:first-child { border-top-left-radius: inherit; }
+.km-cp-cell:nth-child(${COLS}) { border-top-right-radius: inherit; }
+.km-cp-cell:nth-last-child(${COLS}) { border-bottom-left-radius: inherit; }
+.km-cp-cell:last-child { border-bottom-right-radius: inherit; }
+.km-cp-cell[aria-checked="true"] { box-shadow: inset 0 0 0 2px #fff, inset 0 0 0 3px rgba(0, 0, 0, .35); }
+.km-cp .km-cp-cell:focus-visible { outline: 2px dashed #fff; outline-offset: -3px; box-shadow: inset 0 0 0 3px rgba(0, 0, 0, .5); }
+.km-cp-spec { position: relative; border-radius: 10px; cursor: crosshair; touch-action: none;
   outline-offset: 2px; }
-.km-cp-spec canvas { display: block; width: 264px; height: 220px; border-radius: 10px; }
-.km-cp-mark { position: absolute; left: 0; top: 0; width: 18px; height: 18px; margin: -9px 0 0 -9px; border-radius: 50%;
+.km-cp-spec canvas { display: block; border-radius: 10px; }
+.km-cp-mark { position: absolute; transform: translate(-50%, -50%); width: 18px; height: 18px; border-radius: 50%;
   box-sizing: border-box; border: 2.5px solid #fff; box-shadow: 0 0 0 1px rgba(0, 0, 0, .35), 0 1px 4px rgba(0, 0, 0, .4);
   background: var(--c); pointer-events: none; }
-.km-cp-sliders { display: grid; gap: 12px; width: 264px; min-height: 220px; align-content: start; padding-top: 4px; box-sizing: border-box; }
-.km-cp-row { display: grid; grid-template-columns: 14px 1fr 34px; align-items: center; gap: 10px; }
+.km-cp-sliders { display: grid; gap: 12px; align-content: start; padding-top: 4px; box-sizing: border-box; }
+.km-cp-row { display: grid; grid-template-columns: 14px minmax(0, 1fr) 34px; align-items: center; gap: 10px; }
 .km-cp-row label { font-weight: 600; opacity: .85; }
 .km-cp-row output { text-align: right; font-variant-numeric: tabular-nums; opacity: .9; }
-.km-cp-range { -webkit-appearance: none; appearance: none; width: 100%; height: 22px; margin: 0; border-radius: 11px; cursor: pointer;
+.km-cp-range { -webkit-appearance: none; appearance: none; min-width: 0; width: 100%; height: 22px; margin: 0; border-radius: 11px; cursor: pointer;
   background: var(--track); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .25); }
 .km-cp-range::-webkit-slider-thumb { -webkit-appearance: none; appearance: none; width: 20px; height: 20px; border-radius: 50%;
   background: #fff; border: 0; box-shadow: 0 0 0 1px rgba(0, 0, 0, .25), 0 1px 4px rgba(0, 0, 0, .4); }
@@ -103,17 +127,12 @@ function oklch(L, C, hDeg) {
 
 // the grid: a grey row (white to black, even steps of OKLab lightness), then 12 hues (OKLCH degrees, rainbow order from
 // cyan as the phone's grid has it) in 9 shades, darkest first; the middle shades are the most colourful
-const HUES = [
-  ['Cyan', 215], ['Blue', 252], ['Indigo', 280], ['Violet', 305], ['Magenta', 335], ['Red', 25],
-  ['Orange', 48], ['Amber', 68], ['Gold', 88], ['Yellow', 105], ['Lime', 125], ['Green', 145],
-];
-const SHADES = [0.3, 0.39, 0.48, 0.57, 0.66, 0.75, 0.83, 0.9, 0.955];
 function gridColors() {
   const rows = [];
-  rows.push(Array.from({ length: 12 }, (_, i) => {
-    const L = 1 - i / 11;
+  rows.push(HUES.map((_, i) => {
+    const L = 1 - i / (COLS - 1);
     const v = linearToSrgb(clamp(L ** 3, 0, 1)) * 255;   // OKLab lightness of a grey is the cube root of its linear value
-    return { hex: toHex([v, v, v]), name: i === 0 ? 'White' : i === 11 ? 'Black' : `Grey ${i}` };
+    return { hex: toHex([v, v, v]), name: i === 0 ? 'White' : i === COLS - 1 ? 'Black' : `Grey ${i}` };
   }));
   SHADES.forEach((L, j) => {
     const want = 0.24 * (1 - ((L - 0.62) / 0.42) ** 2);   // colourful in the middle, soft toward black and white
@@ -121,8 +140,6 @@ function gridColors() {
   });
   return rows;
 }
-
-const SPEC_W = 264, SPEC_H = 220;
 
 /**
  * @param {object} o
@@ -194,10 +211,17 @@ export function createColorPicker({ onInput, onChange, onClose = () => {} }) {
   // ---- Grid
   const rows = gridColors();
   const grid = el('div', 'km-cp-grid', { role: 'radiogroup', 'aria-label': 'Color grid' });
+  // A single, nearest-neighbour colour map prevents the glass showing through
+  // separately antialiased button edges. CSS Grid owns all layout and hit areas.
+  const palette = el('canvas');
+  palette.width = COLS;
+  palette.height = ROWS;
+  const paint = palette.getContext('2d');
   const cells = [];
   rows.forEach((row, r) => row.forEach((c, k) => {
     const b = el('button', 'km-cp-cell', { type: 'button', role: 'radio', 'aria-checked': 'false', 'aria-label': c.name, title: c.hex.toUpperCase(), tabindex: '-1' });
-    b.style.setProperty('--c', c.hex);
+    paint.fillStyle = c.hex;
+    paint.fillRect(k, r, 1, 1);
     b.addEventListener('click', () => {
       b.focus({ preventScroll: true });   // Safari and Firefox do not focus a clicked button: the arrow keys go on from here
       choose(parseHex(c.hex), 'grid', true);
@@ -205,14 +229,15 @@ export function createColorPicker({ onInput, onChange, onClose = () => {} }) {
     grid.appendChild(b);
     cells.push({ hex: c.hex, r, k, b });
   }));
+  grid.style.backgroundImage = `url(${palette.toDataURL()})`;
   grid.addEventListener('keydown', (e) => {
     const i = cells.findIndex((c) => c.b === document.activeElement);
     if (i < 0) return;
     const d = { ArrowRight: [0, 1], ArrowLeft: [0, -1], ArrowDown: [1, 0], ArrowUp: [-1, 0] }[e.key];
     if (!d) return;
     e.preventDefault();
-    const r = clamp(cells[i].r + d[0], 0, rows.length - 1), k = clamp(cells[i].k + d[1], 0, 11);
-    const next = cells[r * 12 + k];
+    const r = clamp(cells[i].r + d[0], 0, ROWS - 1), k = clamp(cells[i].k + d[1], 0, COLS - 1);
+    const next = cells[r * COLS + k];
     for (const c of cells) c.b.tabIndex = c === next ? 0 : -1;
     next.b.focus({ preventScroll: true });
     choose(parseHex(next.hex), 'grid', true);
@@ -226,13 +251,12 @@ export function createColorPicker({ onInput, onChange, onClose = () => {} }) {
   const mark = el('span', 'km-cp-mark', { 'aria-hidden': 'true' });
   spec.append(canvas, mark);
   views.spectrum.appendChild(spec);
-  let drawnScale = 0;
   function drawSpectrum() {
     const s = Math.min(3, Math.max(1, window.devicePixelRatio || 1));
-    if (drawnScale === s) return;
-    drawnScale = s;
-    canvas.width = Math.round(SPEC_W * s);
-    canvas.height = Math.round(SPEC_H * s);
+    const w = Math.round(spec.clientWidth * s), h = Math.round(spec.clientHeight * s);
+    if (!w || !h || (canvas.width === w && canvas.height === h)) return;
+    canvas.width = w;
+    canvas.height = h;
     const g = canvas.getContext('2d');
     const across = g.createLinearGradient(0, 0, canvas.width, 0);
     for (let h = 0; h <= 360; h += 30) across.addColorStop(h / 360, `hsl(${h % 360} 100% 50%)`);
@@ -248,9 +272,20 @@ export function createColorPicker({ onInput, onChange, onClose = () => {} }) {
     g.fillStyle = down;
     g.fillRect(0, 0, canvas.width, canvas.height);
   }
+  // Page zoom and moving between displays can change the pixel ratio without
+  // changing the CSS viewport. Watch the current resolution until it changes.
+  function syncResolution() {
+    const dpr = window.devicePixelRatio || 1;
+    root.style.setProperty('--dpr', dpr);
+    matchMedia(`(resolution: ${dpr}dppx)`).addEventListener('change', syncResolution, { once: true });
+    if (current === 'spectrum') drawSpectrum();
+  }
+  syncResolution();
+  new ResizeObserver(drawSpectrum).observe(spec);
   const specRgb = () => hslToRgb(specHue, 1, specL);
   function placeMark() {
-    mark.style.transform = `translate(${(specHue / 360) * SPEC_W}px, ${(1 - specL) * SPEC_H}px)`;
+    mark.style.left = `${specHue / 360 * 100}%`;
+    mark.style.top = `${(1 - specL) * 100}%`;
     mark.style.setProperty('--c', hex);
     spec.setAttribute('aria-valuenow', String(Math.round(specHue)));
     spec.setAttribute('aria-valuetext', `hue ${Math.round(specHue)} degrees, light ${Math.round(specL * 100)} percent`);

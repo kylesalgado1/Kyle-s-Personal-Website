@@ -14,6 +14,25 @@
       var q = new URLSearchParams(location.search);
       var off = q.has('capture') || q.has('inspect') || q.has('noloader');
       document.documentElement.className += off ? ' kl-off' : ' kl-on';
+      var tint = (q.get('skytint') || '').trim().toLowerCase();
+      if (!q.has('noenv') && (tint === 'day' || tint === 'cloudy' || tint === 'clear')) {
+        document.documentElement.classList.add('kl-day');
+        if (tint === 'clear') document.documentElement.classList.add('kl-clear');
+      } else if (!q.has('noenv') && !q.has('noreal') && (!q.has('skytint') || tint === 'golden')) {
+        document.documentElement.classList.add('kl-golden');
+        // Use the saved Sunset swatch for the first paint. Explicit links keep their own sky.
+        if (!off && !q.has('skytint')) {
+          try {
+            var saved = JSON.parse(localStorage.getItem('kyle.sky.sunset'));
+            var bands = saved && saved.bands;
+            if (Array.isArray(bands) && bands.length === 3 && bands.every(function (c) {
+              return typeof c === 'string' && /^#[0-9a-f]{6}$/i.test(c);
+            })) {
+              document.documentElement.style.setProperty('--kl-sunset', bands[2] + ', ' + bands[1] + ' 25%, ' + bands[0] + ' 54%');
+            }
+          } catch (e) { /* Fall back to Golden hour without browser storage. */ }
+        }
+      }
     })();
   </script>
   <style>
@@ -39,6 +58,24 @@
     /* the sky (sampled from the scene: lilac at the top, warm pink at the horizon), the sun's glow, stars, the hills */
     .kl-sky { position: absolute; inset: 0;
       background: linear-gradient(180deg, #a77aa9 0%, #b884b0 18%, #c98aaf 32%, #db95ae 44%, #e7a3ad 52%, #c98f98 60%, #6e5550 70%, #5d4741 100%); }
+    /* Match the opening sky through the existing loading transition. */
+    .kl-golden .kl-sky { background: linear-gradient(180deg, var(--kl-sunset, #817080, #ac8074 23%, #d99865 44%, #edb97b 54%), #9c735c 66%, #645048 100%); }
+    .kl-golden .kl-sun { left: 16%; }
+    .kl-golden .kl-stars { filter: opacity(.35); }
+    .kl-day .kl-sky { background:
+      radial-gradient(ellipse 40% 23% at 16% 34%, #f6f7f785, transparent),
+      radial-gradient(ellipse 50% 21% at 86% 22%, #eff1f275, transparent),
+      linear-gradient(180deg, #85898e, #b0b3b6 28%, #dbdedf 54%, #b7b8aa 65%, #807561); }
+    .kl-clear .kl-sky { background: linear-gradient(180deg, #619ece, #93bedf 28%, #d6e4ee 54%, #b7b8aa 65%, #807561); }
+    .kl-day .kl-sun, .kl-day .kl-stars { display: none; }
+    .kl-day #kl-far stop:first-child { stop-color: #8e9b9f; }
+    .kl-day #kl-far stop:last-child { stop-color: #778682; }
+    .kl-day #kl-near stop { stop-color: #8b866e; }
+    .kl-day #kl-near stop:first-child { stop-color: #757d72; }
+    .kl-day #kl-near stop:last-child { stop-color: #a09579; }
+    .kl-day .kl-name, .kl-day .kl-tag { text-shadow: 0 2px 1px #27395255, 0 4px 22px #233a5699; }
+    .kl-day .kl-text, .kl-day .kl-skip { background: rgb(28 47 68 / .62); }
+    .kl-day .kl-fill { background: #f6fbff; }
     .kl-sun { position: absolute; left: 50%; top: 52%; width: 120vmax; height: 46vmax; transform: translate(-50%, -50%);
       background: radial-gradient(closest-side, rgba(255, 214, 186, .55), rgba(255, 196, 180, .22) 45%, rgba(255, 190, 190, 0) 100%);
       animation: kl-breathe 6s ease-in-out infinite; }

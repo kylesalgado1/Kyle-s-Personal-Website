@@ -56,11 +56,8 @@
 //
 //  8. loadEnvironment option `tint` (round 10, default off = as before): the sky's colour can be changed (sky_tint.js; main.js
 //     shows the picker). The dome's and inset's materials get kmSkyTint after everything else they do (chained after the
-//     animated sky) and the haze colour is graded the same way; the scenery's light (scene.environment) is rebuilt from the
-//     unchanged probe at a per-channel tint (sky_tint.lightTint: the new sky's hue). env.tint: { tint (SkyTint: set(),
-//     update(), settle()), anchor, buildProbe(mult) (the probe at a gain, as a PMREM render target, one generator kept),
-//     sceneSlot }. While the tint is the identity nothing is rebuilt and the shaders skip it: the original light and sky, bit
-//     for bit. Without the option (?capture without ?skytint) no material is patched at all.
+//     animated sky). SkyTint updates haze, sky intensity and material gains together. The probe builder remains
+//     available for unpatched scenery. Plain calibration captures keep the original materials.
 //
 //   const env = await loadEnvironment(renderer, scene, url, { haze, lens, onProgress, attach, sky, tint });
 //   // each frame: env.update(dt); env.render(scene, camera)   (lens post when the GLB has lens_*)
@@ -70,6 +67,7 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
 import { createAnimatedSky } from './sky_anim.js';
+import { SUN_DIRECTION, daylight } from './sunset.js';
 import { makeTintUniforms, writeTintUniforms, patchSkyMaterial, measureSkyAnchor, gradeLinear, LightSlot, SkyTint, LIGHT } from './sky_tint.js';
 
 export const ENV_URL_DEFAULT = '../../sunset-environment/sunset-environment.glb';
@@ -82,12 +80,14 @@ const FOG_PARS_VERTEX = /* glsl */`
 #ifdef USE_FOG
 	varying float vFogDepth;
 	varying float vFogHeight;
+	varying float vFogSun;
 #endif
 `;
 const FOG_VERTEX = /* glsl */`
 #ifdef USE_FOG
 	vFogDepth = length( mvPosition.xyz );
 	vFogHeight = ( modelMatrix * vec4( transformed, 1.0 ) ).y;   // world height (Blender Z)
+	vFogSun = dot( transformDirectionByInverseViewMatrix( mvPosition.xyz, viewMatrix ), vec3( ${SUN_DIRECTION.toArray().join(', ')} ) );
 #endif
 `;
 const FOG_PARS_FRAGMENT = /* glsl */`
@@ -95,6 +95,7 @@ const FOG_PARS_FRAGMENT = /* glsl */`
 	uniform vec3 fogColor;
 	varying float vFogDepth;
 	varying float vFogHeight;
+	varying float vFogSun;
 	#ifdef FOG_EXP2
 		uniform float fogDensity;
 	#else
@@ -114,15 +115,35 @@ export function hazeFragment(hazeMax, hscale, z0 = 0, valley = null) {
   if (hazeMax !== undefined && hscale) {
     factor += ` * hazeHeight( max( ( vFogHeight - ${z0.toFixed(3)} ) / ${hscale.toFixed(3)}, 1e-3 ) )`;
   }
-  // kylemodel change 10 (environment realism, 2026-12-04): a thinner, cooler haze over the valley (the suburb between the
-  // road and the hills, closer than valley.d1), the hills' calibrated haze unchanged beyond it. The GLB's haze put a floor
-  // of sRGB ~25-37 under every dark in the suburb (the photo's darkest tenth there is ~18). null = the original.
+  // Cooler skylight between the houses. Add a thinner high-altitude layer
+  // above the valley, brightest looking into the low sun. null keeps the
+  // original calibration and leaves the portrait outside both layers.
   let valleyMix = '', valleyColor = '';
   if (valley && hazeMax !== undefined) {
     const f = (v) => Number(v).toFixed(4);
-    valleyMix = `fogFactor *= mix( ${f(valley.min)}, 1.0, smoothstep( ${f(valley.d0)}, ${f(valley.d1)}, vFogDepth ) );`;
+    valleyMix = `
+      float distanceMix = smoothstep( ${f(valley.d0)}, ${f(valley.d1)}, vFogDepth );
+      float sunward = pow( clamp( vFogSun, 0.0, 1.0 ), 8.0 );
+      #ifdef KM_NIGHT_SCENE
+        sunward *= max(0.0, 1.0 - kmrNight - kmrOvercast - kmrClear);
+        // Cooler air in the distance under a low cloud ceiling.
+        fogFactor += kmrOvercast * 0.075 * smoothstep( 240.0, 2400.0, vFogDepth );
+        // Nighttime inversion. A little more haze in the valley between
+        // roofs, fading above the tree line and clear of the foreground.
+        fogFactor += kmrNight * 0.22 * smoothstep( 100.0, 1400.0, vFogDepth )
+                   * ( 1.0 - smoothstep( 30.0, 200.0, vFogHeight ) );
+      #endif
+      fogFactor *= mix( ${f(valley.min)}, 1.0, distanceMix );
+      float highAir = 1.0 - exp( -max( vFogDepth - fogNear, 0.0 ) * 0.000032 );
+      float distant = smoothstep( 3050.0, 4400.0, vFogDepth );
+      fogFactor += ( 1.0 - fogFactor ) * ( highAir * ( 0.75 + 0.48 * sunward ) + 0.31 * distant );`;
     const [r, g, b] = valley.cool || [1, 1, 1];
-    valleyColor = `fogLinearColor *= mix( vec3( ${f(r)}, ${f(g)}, ${f(b)} ), vec3( 1.0 ), smoothstep( ${f(valley.d0)}, ${f(valley.d1)}, vFogDepth ) );`;
+    valleyColor = `
+      float hazeLuma = dot( fogLinearColor, vec3(0.2126, 0.7152, 0.0722) );
+      fogLinearColor = mix( fogLinearColor, vec3( hazeLuma ), 0.42 - 0.16 * sunward );
+      fogLinearColor *= mix( vec3( ${f(r)}, ${f(g)}, ${f(b)} ), vec3( 1.0 ), distanceMix );
+      float sceneLuma = dot( fogLinearScene, vec3(0.2126, 0.7152, 0.0722) );
+      fogLinearScene = mix( fogLinearScene, vec3( sceneLuma ), 0.18 * distanceMix );`;
   }
   return /* glsl */`
 #ifdef USE_FOG
@@ -494,7 +515,7 @@ export function makeLens(renderer, ud) {
  *
  * @returns {Promise<{gltf, dome, camera, lens, mixer, extras, info, attached, attach(), update(dt), render(scene, camera), setTime(t)}>}
  */
-export async function loadEnvironment(renderer, scene, url = ENV_URL_DEFAULT, { haze = true, lens: lensOn = true, onProgress, attach: attachNow = true, sky: skyOpt = null, tint: tintOn = false, hazeValley = null } = {}) {
+export async function loadEnvironment(renderer, scene, url = ENV_URL_DEFAULT, { haze = true, lens: lensOn = true, onProgress, attach: attachNow = true, sky: skyOpt = null, tint: tintOn = false, hazeValley = null, onLighting } = {}) {
   installHazeChunks();    // main.js installs these at module load, before anything compiles
   const loader = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder);
   const gltf = await loader.loadAsync(url, onProgress);
@@ -662,32 +683,50 @@ export async function loadEnvironment(renderer, scene, url = ENV_URL_DEFAULT, { 
   if (attachNow) attach();
 
   // kylemodel change 8: the sky's colour (sky_tint.js). The visible sky's materials are patched after the animated sky's; the
-  // SkyTint writes their uniforms and the haze colour, and rebuilds the scenery's light (a LightSlot: the probe at the new
-  // sky's tint, sceneState kept in step so attach() / warmUp() use it); main.js adds Kyle's light as another slot.
+  // SkyTint writes uniforms and haze together. main.js adds Kyle's light as another slot.
   let tint = null;
   if (tintOn && dome && buildProbe) {
     const anchor = measureSkyAnchor(detail || dome);
     const skyUniforms = makeTintUniforms();
     for (const m of [dome.material, detail?.material]) if (m) patchSkyMaterial(m, skyUniforms);
     const fogBase = sceneState.fog ? sceneState.fog.color.clone() : null;     // linear
+    const fogNight = new THREE.Color(0x293852);
+    const fogCloudy = new THREE.Color(0xb6c9db);
+    const fogClear = new THREE.Color(0xabc9e7);
+    const fogTint = new THREE.Color();
+    const baseIntensity = sceneState.environmentIntensity ?? scene.environmentIntensity ?? 1;
     const controller = new SkyTint({
       anchor,
       applySky: (p) => {
         writeTintUniforms(skyUniforms, p);
+        const night = p.night ?? 0;
+        const ambient = daylight(night);
+        const dayShare = skyUniforms.kmTintN.value.z;
+        sky?.uniforms.uTwilight.value.set(p.sunset ?? 0, night, p.overcast ?? 0, p.clear ?? 0);
+        // Fade the entire indirect sky contribution, including reflections.
+        sceneState.environmentIntensity = baseIntensity * (0.041 + (0.959 + 0.68 * dayShare) * ambient);
+        if (attached) scene.environmentIntensity = sceneState.environmentIntensity;
         if (fogBase) {
-          const c = p.on ? gradeLinear([fogBase.r, fogBase.g, fogBase.b], p) : [fogBase.r, fogBase.g, fogBase.b];
-          sceneState.fog.color.setRGB(c[0], c[1], c[2]);
+          const c = p.on ? gradeLinear([fogBase.r, fogBase.g, fogBase.b], p, 0) : [fogBase.r, fogBase.g, fogBase.b];
+          // Scatter a small share of the selected sky colour in the valley.
+          const skyLight = skyUniforms.kmDayTint.value;
+          fogTint.copy(fogClear).lerp(fogCloudy, skyLight.w);
+          fogTint.r *= 1 + 0.28 * (skyLight.x - 1);
+          fogTint.g *= 1 + 0.28 * (skyLight.y - 1);
+          fogTint.b *= 1 + 0.28 * (skyLight.z - 1);
+          sceneState.fog.color.setRGB(c[0], c[1], c[2]).lerp(fogTint, dayShare).lerp(fogNight, 1 - ambient);
         }
+        onLighting?.(p);
       },
     });
     const sceneSlot = sceneState.environment ? controller.addLight(new LightSlot({
-      name: 'scenery', ref: LIGHT.refScene,
-      original: { texture: sceneState.environment, scale: sceneState.environmentIntensity ?? scene.environmentIntensity ?? 1 },
+      name: 'scenery', ref: LIGHT.refScene, sunsetStrength: 0.48, dayStrength: 0.24,
+      nightBalance: LIGHT.nightScene, dayBalance: LIGHT.dayScene,
+      original: { texture: sceneState.environment, scale: baseIntensity },
       build: buildProbe,
-      apply: (tex, scale) => {
+      apply: (tex) => {
         sceneState.environment = tex;
-        if (sceneState.environmentIntensity !== null || scale !== 1) sceneState.environmentIntensity = scale;
-        if (attached) { scene.environment = tex; scene.environmentIntensity = scale; }
+        if (attached) scene.environment = tex;
       },
     })) : null;
     tint = { tint: controller, anchor, buildProbe, sceneSlot, skyUniforms };

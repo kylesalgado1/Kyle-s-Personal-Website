@@ -17,7 +17,7 @@
 // displacement as the shell's, a function of the rest position). The hybrid's weight W (hair_strands.js GLSL_HB_W, the
 // same uniforms as the shell's cut) drops the points in front: a point is kept where W is above its strand's own level
 // (HYBRID.strand), its ribbon tapering to that point. Shading: dark albedo x baked visibility x Kyle's own IBL (the
-// envMap and envMapIntensity of his materials, read every frame: the sky-tint light swaps them), plus a weak sheen.
+// envMap and envMapIntensity of his materials, with the same sky gain and moon direction), plus a weak sheen.
 // The mesh is a child of the character's root (the shadow pass draws that root). KyleCharacter.prepare would give its
 // ShaderMaterial an envMap (a recompile): main.js installs it once the environment's swap (prepare's second run) is over.
 //
@@ -30,6 +30,7 @@
 //   shadows.addCaster(S.caster, { makeDepthMaterial: () => S.makeDepthMaterial() });   // a prefix of the strands as caster
 //   S.hull.visible = false;  // the depth hull off (the lens then treats thin tips over the scenery as scenery)
 import * as THREE from 'three';
+import { MOON_DIRECTION } from './sunset.js';
 import { GLSL_HB_W, GLSL_HB_LIFT, HYBRID } from './hair_strands.js';
 
 const DATA_URL = new URL('./strands/', import.meta.url);
@@ -279,6 +280,8 @@ const FRAG = /* glsl */ `
 uniform samplerCube kmEnv;
 uniform float kmEnvOn;
 uniform float kmEnvScale;
+uniform float kmPortraitNight;
+uniform vec3 kmPortraitGain;
 uniform vec3 kmAlbedo;
 uniform float kmToneSpread;
 uniform float kmAoFloor;
@@ -315,7 +318,7 @@ void main() {
     vis = mix(vis, 1.0, vKmFar * kmFar.z);     // (r15) the far cheek's gap: lit like the photo's hair beside it
     vec3 irr = kmEnvOn > 0.5 ? textureLod(kmEnv, n, KM_ENV_MAX_LOD).rgb * kmEnvScale : vec3(1.0);
     vec3 alb = kmAlbedo * (1.0 + kmToneSpread * (vTone - 0.5) * 2.0);
-    col = alb * kmNeutralise(irr) * mix(vis, 1.0, vKmLive.y);   // (r15) live view: diffuse only (the sheen keeps vis)
+    col = alb * kmNeutralise(irr * kmPortraitGain) * mix(vis, 1.0, vKmLive.y);   // (r15) live view: diffuse only (the sheen keeps vis)
     col *= mix(vec3(1.0), kmLiveTint, vKmLive.x);               // (r15 review) live view: the photo hair's chroma
     // sheen: the IBL in the mirror direction about the hair normal, rough
     vec3 R = reflect(-V, n);
@@ -323,7 +326,11 @@ void main() {
     float lod = KM_ENV_MAX_LOD * r * (2.0 - r);
     vec3 spec = kmEnvOn > 0.5 ? textureLod(kmEnv, R, lod).rgb * kmEnvScale : vec3(1.0);
     // (no grazing Fresnel boost: a fibre is not a smooth surface - it lit the side hair x6)
-    col += kmNeutralise(spec) * kmSheen * sqrt(vis) * sqrt(1.0 - abs(dot(normalize(vT), V)) * 0.5);
+    col += kmNeutralise(spec * kmPortraitGain) * kmSheen * sqrt(vis) * sqrt(1.0 - abs(dot(normalize(vT), V)) * 0.5);
+    if (kmPortraitNight > 0.0) {
+      float moon = max(0.0, dot(n, vec3(${MOON_DIRECTION.toArray().join(', ')})));
+      col += alb * kmPortraitNight * vec3(0.11, 0.18, 0.28) * moon * sqrt(vis);
+    }
   }
   gl_FragColor = vec4(col, 1.0);
   #include <colorspace_fragment>
@@ -491,6 +498,8 @@ export class StrandHair {
       kmWidthGain: { value: 1 }, kmMinPx: { value: this.P.minPx }, kmViewH: { value: 1000 }, kmTipFade: { value: this.P.tipFade },
       kmStray: { value: new THREE.Vector2(this.P.stray.keep, this.P.stray.scale) }, kmSideMinPx: { value: this.P.sideMinPx }, kmSideMinCr: { value: new THREE.Vector4(...this.P.sideMinCrown.el, ...this.P.sideMinCrown.facing) },
       kmEnv: { value: null }, kmEnvOn: { value: 0 }, kmEnvScale: { value: 1 },
+      kmPortraitNight: opts.night || { value: 0 },
+      kmPortraitGain: opts.portraitGain || { value: new THREE.Vector3(1, 1, 1) },
       kmAlbedo: { value: new THREE.Vector3(...this.P.albedo) }, kmToneSpread: { value: this.P.toneSpread },
       kmAoFloor: { value: this.P.aoFloor }, kmAoPow: { value: this.P.aoPow }, kmNeutral: { value: this.P.neutral },
       kmLive: { value: new THREE.Vector4(...this.P.liveVis, this.P.liveNeutral, 0.02) },

@@ -20,15 +20,14 @@
 //            - matched to the photo's distribution: the field's z (its mean / std from the noise texture's own
 //              statistics) -> normal CDF -> the photo's z quantiles, so cloud cover, gap depth and the brightest cores
 //              match the photo's; colour = mean + colour line x (spread x z),
-//            - octaves finer than ~2-5 px average out (no shimmer near the horizon).
+//            - lit by sampling the broad banks toward the same low sun as the hills, with a soft glow through the haze,
+//            - octaves finer than ~2-4 px average out (no shimmer near the horizon).
 //            A slow light field (lit parts a little more orange or rose, +-1 % brightness) drifts with the clouds and the
 //            horizon colour wanders a little warmer / cooler. The clouds fade into the baked inset over its last ~2.5
 //            deg (beyond the camera's range).
-//   stars    Hash-placed stars with scintillation, three magnitude layers, a Milky Way band (glow, dust lanes,
-//            dense faint stars), an occasional shooting star and a slow satellite (?shoot=); scintillation is
-//            stronger low in the sky and a few stars flash briefly. They are world-fixed (az / el cells), sized
-//            from the pixel footprint (fwidth) so they stay ~2 px and do not shimmer when the view turns,
-//            fade out towards the horizon glow, and hide behind bright cloud (the sky itself is not darkened).
+//   stars    Two sparse magnitude layers, an occasional shooting star and a slow satellite (?shoot=).
+//            Stars are fixed in azimuth and elevation. Their angular size has an antialiasing floor at half a
+//            pixel. Near city lights, extinction and moving clouds obscure the fainter stars and galactic dust.
 //   wisps    Faint high streaks on a higher, faster layer with a different heading; they form and fade.
 //
 // Every new field is a function of the world view direction or of the cloud deck. The clouds live in the inset only (the
@@ -43,29 +42,17 @@
 // matched z, 5 dome under the inset in magenta) is for tuning.
 // each frame: sky.update(dt)        sky.setTime(t)        sky.uniforms.*  (live tuning; after changing uCld2.y/z: sky.retune())
 import * as THREE from 'three';
+import { SUN_DIRECTION, MOON_DIRECTION } from './sunset.js';
 
 const DEG = Math.PI / 180;
 
-const FRAG_FUNCS = /* glsl */`
-uniform float uTime, uLight, uLightTint, uLightTau, uHue, uFlow, uWisps, uStars, uGalaxy, uShoot, uLod, uDebug;
-uniform vec2 uWispWind;
-uniform vec4 uRect;
-uniform sampler2D uSkyNoise;
-#ifdef SKY_CLOUDS
-uniform sampler2D uStat1, uStat2;
-uniform vec2 uStatScale;
-uniform float uZq[17];
-uniform vec4 uCld, uCld2, uCld3, uOctM;
-uniform vec4 uGNorm, uMix;
-uniform vec4 uCore, uCore2;
+// The hill shader samples only the broadest octaves of this same moving layer.
+export const DAY_CLOUDS = /* glsl */`
+uniform float uTime, uFlow;
 uniform vec2 uCWind;
-#endif
-float gScint = 1.0;
-uniform vec3 uGalN, uGalP;
-varying vec3 vSkyW;
-
-float skyHash13( vec3 p ) { p = fract( p * 0.1031 ); p += dot( p, p.zyx + 31.32 ); return fract( ( p.x + p.y ) * p.z ); }
-vec3 skyHash33( vec3 p ) { p = fract( p * vec3( 0.1031, 0.1030, 0.0973 ) ); p += dot( p, p.yxz + 33.33 ); return fract( ( p.xxy + p.yxx ) * p.zyx ); }
+uniform vec4 uCld, uCld2;
+uniform sampler2D uSkyNoise;
+const vec3 skyDayLight = vec3( -0.36, 1.0, 0.62 );
 // value noise from a small random texture (256^2, the G channel is the R channel shifted by (37, 17) = the next z layer):
 // one bilinear fetch with the smoothstepped fraction as the sub-texel position instead of eight hashes
 float skyNoise3( vec3 p ) {
@@ -73,6 +60,62 @@ float skyNoise3( vec3 p ) {
   vec2 rg = textureLod( uSkyNoise, ( i.xy + vec2( 37.0, 17.0 ) * i.z + f.xy + 0.5 ) * ( 1.0 / 256.0 ), 0.0 ).xy;
   return mix( rg.x, rg.y, f.z );
 }
+// evolving value noise in [0, 1] at time coordinate s: the time axis is tilted through the noise lattice, so lattice
+// crossings come at different moments in different places (no global beat)
+float skyEvoN( vec2 q, float s ) {
+  return skyNoise3( q.x * vec3( 0.9020, -0.1394, -0.4087 ) + q.y * vec3( 0.0, 0.9464, -0.3229 ) + s * vec3( 0.4318, 0.2912, 0.8536 ) );
+}
+// A lower, thicker layer than the streaks at sunset. A finite depth to the
+// deck keeps the banks rounded above the horizon. Sample each octave toward
+// the light to shade the underside and catch the lit edges.
+vec2 skyDayBanks( vec3 d, int octaves ) {
+  vec2 deck = d.xz / ( max( d.y, 0.0 ) + 0.25 );
+  vec2 q = ( deck - uCWind * uTime * 0.34 ) * vec2( 2.9, 2.35 );
+  float t = uTime * uCld2.x * uFlow * 0.5;
+  q += 0.48 * ( vec2( skyEvoN( q * 0.84, t ), skyEvoN( q * 0.84 + 7.8, t ) ) - 0.5 );
+  mat2 rotate = mat2( 0.8, -0.6, 0.6, 0.8 );
+  vec2 stepToLight = 0.5 * skyDayLight.xz;
+  float body = 0.0, edge = 0.0, weight = 1.0;
+  for ( int i = 0; i < octaves; i++ ) {
+    float n = skyEvoN( q, t );
+    float lit = skyEvoN( q + stepToLight, t );
+    body += weight * ( n - 0.5 );
+    edge += weight * ( n - lit );
+    q = rotate * q * 2.07 + vec2( 3.1, 1.7 );
+    stepToLight = rotate * stepToLight;
+    t = 1.4 * t + 1.75;
+    weight *= 0.62;
+  }
+  return vec2( 3.45 * body + uCld.w, 0.52 * edge );
+}
+`;
+
+const FRAG_FUNCS = /* glsl */`
+${DAY_CLOUDS}
+uniform float uLight, uLightTint, uLightTau, uHue, uWisps, uStars, uGalaxy, uShoot, uLod, uDebug;
+uniform vec2 uWispWind;
+uniform vec3 uSkySun, uSkyMoon;
+uniform vec4 uTwilight; // Golden hour grade, night adaptation, cloudy day, clear day
+uniform vec4 uRect;
+#ifdef SKY_CLOUDS
+uniform sampler2D uStat1, uStat2;
+uniform vec2 uStatScale;
+uniform float uZq[17];
+uniform vec4 uCld3, uOctM;
+uniform vec4 uGNorm, uMix;
+uniform vec4 uCore, uCore2;
+#endif
+float gScint = 1.0;
+// Pass the cloud's optical coverage, its light-facing edge and the visible starlight to the night sky in sky_tint.js.
+#define KM_SKY_STARS
+vec2 kmSkyCloud = vec2( 0.0 );
+vec3 kmDayCloud = vec3( 0.0 );
+vec3 kmSkyStars = vec3( 0.0 );
+uniform vec3 uGalN, uGalP;
+varying vec3 vSkyW;
+
+float skyHash13( vec3 p ) { p = fract( p * 0.1031 ); p += dot( p, p.zyx + 31.32 ); return fract( ( p.x + p.y ) * p.z ); }
+vec3 skyHash33( vec3 p ) { p = fract( p * vec3( 0.1031, 0.1030, 0.0973 ) ); p += dot( p, p.yxz + 33.33 ); return fract( ( p.xxy + p.yxx ) * p.zyx ); }
 float skyFbm( vec3 p ) {
   float a = 0.5, s = 0.0;
   for ( int i = 0; i < 3; i ++ ) { s += a * skyNoise3( p ); p = p * 2.03 + vec3( 1.7, 9.2, 3.1 ); a *= 0.5; }
@@ -86,58 +129,37 @@ vec2 skyAE( vec3 d ) { return vec2( atan( d.x, - d.z ), asin( clamp( d.y, -1.0, 
 // the cloud deck: a direction -> its point on a horizontal plane at height 1
 vec2 skyDeck( vec3 d ) { return d.xz / max( d.y, 0.03 ); }
 
-// evolving value noise in [0, 1] at time coordinate s: the time axis is tilted through the noise lattice, so lattice
-// crossings come at different moments in different places (no global beat)
-float skyEvoN( vec2 q, float s ) {
-  return skyNoise3( q.x * vec3( 0.9020, -0.1394, -0.4087 ) + q.y * vec3( 0.0, 0.9464, -0.3229 ) + s * vec3( 0.4318, 0.2912, 0.8536 ) );
-}
 float skyEvo( vec2 q, float s ) { return ( skyEvoN( q, s ) - 0.5 ) * 5.5; }
 
 // one star layer: a square lattice in (azimuth x 0.97, elevation) rotated by a per-layer angle (so no rows or columns line up
 // with the horizon or between layers), one star per cell at most, placed in the middle 40 % of its cell so a pixel only ever needs
 // its own cell. World-fixed: the view turning moves the stars with the sky.
-vec3 skyStarLayer( vec2 ae, float cell, float prob, float sizeRad, float pxAng, float lo, float hi, float seed, bool wide ) {
+vec3 skyStarLayer( vec2 ae, float cell, float prob, float sizeRad, float pxAng, float lo, float hi, float seed ) {
   float th = 0.9 * seed + 0.3;
   vec2 u = mat2( cos( th ), - sin( th ), sin( th ), cos( th ) ) * vec2( ae.x * 0.97, ae.y );
-  vec2 cid = floor( u / cell );
-  float sigma = max( sizeRad, 0.72 * pxAng );
-  float j0 = wide ? 0.06 : 0.3, span = wide ? 0.88 : 0.4;
-  // wide (the dense layer): the 2x2 cells nearest the pixel, stars anywhere in their cell (no lattice to see; a star's footprint
-  // is far smaller than half a cell, so these four hold every star that reaches the pixel); otherwise the pixel's own cell only
-  vec2 start = wide ? step( 0.5, fract( u / cell ) ) - 1.0 : vec2( 0.0 );
-  float nI = wide ? 1.0 : 0.0;
-  vec3 sum = vec3( 0.0 );
-  for ( float cj = 0.0; cj <= nI; cj += 1.0 ) for ( float ci = 0.0; ci <= nI; ci += 1.0 ) {
-    vec2 id = cid + start + vec2( ci, cj );
-    vec3 h = skyHash33( vec3( id, seed ) );
-    if ( h.x > prob ) continue;
-    vec3 h2 = skyHash33( vec3( id.yx, seed + 11.0 ) );
-    vec2 dv = u - ( id + j0 + span * h.yz ) * cell;
-    float g = exp( -0.5 * dot( dv, dv ) / ( sigma * sigma ) ) * min( 1.0, ( sizeRad * sizeRad ) / ( sigma * sigma ) + 0.18 );
-    float mag = lo + ( hi - lo ) * pow( h2.x, 3.0 );
-    // scintillation: two beating sinusoids per star (own rate and phase), stronger for the faint ones and low in the sky
-    // (gScint), plus a rare brief flash
-    float tw = 1.0 + gScint * ( ( 0.30 - 0.12 * mag ) * sin( uTime * ( 2.3 + 4.0 * h2.y ) + 40.0 * h2.z )
-                   + 0.14 * sin( uTime * ( 6.1 + 5.0 * h2.z ) + 17.0 * h2.y ) );
-    tw *= 1.0 + 0.5 * gScint * pow( max( sin( uTime * ( 0.35 + 0.5 * h.z ) + 60.0 * h.y ), 0.0 ), 24.0 ) * step( 0.6, h2.x );
-    vec3 tint = mix( vec3( 0.80, 0.88, 1.0 ), vec3( 1.0, 0.88, 0.78 ), h2.y );
-    sum += tint * ( g * mag * max( tw, 0.2 ) );
-  }
-  return sum;
+  vec2 id = floor( u / cell );
+  vec3 h = skyHash33( vec3( id, seed ) );
+  if ( h.x > prob ) return vec3( 0.0 );
+  vec3 h2 = skyHash33( vec3( id.yx, seed + 11.0 ) );
+  vec2 dv = u - ( id + 0.3 + 0.4 * h.yz ) * cell;
+  float sigma = mix( max( sizeRad, 0.72 * pxAng ), max( 0.00024, 0.48 * pxAng ), uTwilight.y );
+  float g = exp( -0.5 * dot( dv, dv ) / ( sigma * sigma ) ) * min( 1.0, ( sizeRad * sizeRad ) / ( sigma * sigma ) + 0.18 );
+  float mag = lo + ( hi - lo ) * pow( h2.x, 3.0 );
+  // Fade out the faint end of the distribution in the suburban sky.
+  mag *= mix( 1.0, smoothstep( 0.32, 0.86, h2.x ), uTwilight.y );
+  float tw = 1.0 + gScint * ( ( 0.30 - 0.12 * mag ) * sin( uTime * ( 2.3 + 4.0 * h2.y ) + 40.0 * h2.z )
+                 + 0.14 * sin( uTime * ( 6.1 + 5.0 * h2.z ) + 17.0 * h2.y ) );
+  tw *= 1.0 + 0.5 * gScint * pow( max( sin( uTime * ( 0.35 + 0.5 * h.z ) + 60.0 * h.y ), 0.0 ), 24.0 ) * step( 0.6, h2.x );
+  vec3 tint = mix( vec3( 0.80, 0.88, 1.0 ), vec3( 1.0, 0.88, 0.78 ), h2.y );
+  return tint * ( g * mag * max( tw, 0.2 ) );
 }
 
-// the Milky Way: x = glow, y = dust lane share, z = star density
-vec3 skyGalaxy( vec3 d ) {
-  float b = asin( clamp( dot( d, uGalN ), -1.0, 1.0 ) );
-  if ( abs( b ) > 0.62 ) return vec3( 0.0 );                    // outside the band (the halo is 0.24 wide: exp(-6.7) there)
-  float core = exp( - ( b * b ) / ( 0.095 * 0.095 ) );
-  float halo = exp( - ( b * b ) / ( 0.24 * 0.24 ) );
-  float along = 0.65 + 0.35 * exp( - pow( acos( clamp( dot( d, uGalP ), -1.0, 1.0 ) ) / 0.55, 2.0 ) );
-  float st = skyFbm( d * 8.0 + 3.0 );
-  // dust lanes: long and thin along the band (not round blobs)
-  float dust = smoothstep( 0.54, 0.74, skyFbm( vec3( acos( clamp( dot( d, uGalP ), -1.0, 1.0 ) ) * 5.0, b * 22.0, 11.0 ) ) ) * exp( - ( b * b ) / ( 0.16 * 0.16 ) );
-  float glow = ( core * ( 0.25 + 1.3 * st * st ) + 0.22 * halo * st ) * along * ( 1.0 - 0.85 * dust );
-  return vec3( glow, dust, ( core * ( 0.35 + 0.9 * st ) + 0.15 * halo ) * along * ( 1.0 - 0.7 * dust ) );
+// Only a slight variation in star density and skylight survives suburban light pollution.
+float skyGalaxy( vec3 d ) {
+  float b = dot( d, uGalN );
+  float along = max( 0.0, dot( d, uGalP ) );
+  float structure = 0.3 + 0.75 * skyNoise3( d * 8.0 + 3.0 );
+  return exp( -75.0 * b * b ) * ( 0.65 + 0.35 * along * along ) * structure;
 }
 
 // shooting star: one every ~20 s, 0.9 s long, in the lower sky
@@ -189,7 +211,7 @@ float skyZq( float u ) {
   return mix( uZq[ i ], uZq[ i + 1 ], x - float( i ) );
 }
 // the cloud field at deck point p (fw: its screen footprint, fwidth): about N(0, 1), + = more cloud
-float skyCloudG( vec2 p, vec2 fw ) {
+float skyCloudG( vec2 p, vec2 fw, out float cloudLight ) {
   vec2 q = p - uCWind * uTime;                              // carried by the wind
   float s = uTime * uCld2.x * uFlow;
   // a slow warp that travels with the clouds: bands bend, shear and stretch, cells drift apart and together
@@ -198,31 +220,61 @@ float skyCloudG( vec2 p, vec2 fw ) {
   // along / across the bands (uCld2.w: their heading on the deck; + turns their right end toward the camera, so on screen
   // they rise to the right like the photo's); each octave is stretched along them, the fine ones much more (streaks)
   vec2 a = vec2( cos( uCld2.w ), sin( uCld2.w ) );
-  vec2 qa = vec2( dot( q, a ), dot( q, vec2( - a.y, a.x ) ) ) * uCld.x;
-  vec2 fa = vec2( abs( dot( fw, abs( a ) ) ), abs( dot( fw, abs( vec2( - a.y, a.x ) ) ) ) ) * uCld.x;   // footprint, same axes
+  vec2 across = vec2( -a.y, a.x );
+  vec2 qa = vec2( dot( q, a ), dot( q, across ) ) * uCld.x;
+  // The same deck crosses both light sources, keeping cloud edges coherent as dusk falls.
+  vec2 key = mix( uSkySun.xz, uSkyMoon.xz, uTwilight.y );
+  vec2 lightStep = 0.28 * uCld.x * vec2( dot( key, a ), dot( key, across ) );
+  vec2 fa = vec2( dot( fw, abs( a ) ), dot( fw, abs( across ) ) ) * uCld.x;  // footprint, same axes
   // coarse octaves (0-1, plain): where the cloud banks and the clear gaps are; fine octaves (2-6, billowed): the
   // cloudlets, puffs and streaks inside them
-  float cs = 0.0, fs = 0.0, amp = 1.0, f = 1.0, ts = s;
+  float cs = 0.0, fs = 0.0, edge = 0.0, amp = 1.0, f = 1.0, ts = s;
   mat2 R = mat2( 1.0, 0.0, 0.0, 1.0 );
   for ( int i = 0; i < 7; i ++ ) {
     float an = mix( uCld3.x, uCld.y, smoothstep( 0.0, 3.0, float( i ) ) );
-    vec2 x = R * ( vec2( qa.x * an, qa.y ) * f ) + vec2( 13.7, 5.3 ) * float( i );
-    float n = skyCloudN( x, ts + 7.0 * float( i ) );
-    float m = uOctM.x;
-    if ( i >= 2 ) { n = mix( n, 1.0 - abs( 2.0 * n - 1.0 ), uCld2.y ); m = uOctM.y; }
     // octaves whose cells are only a few pixels across average out (no shimmer toward the horizon); the cells are
     // stretched, so their narrow side (across the bands) decides
     float cellPx = 1.0 / max( f * max( fa.y, fa.x * an ), 1e-6 );
-    float v = amp * mix( m, n, smoothstep( uCld3.y, uCld3.z, cellPx ) );
+    float vis = smoothstep( uCld3.y, uCld3.z, cellPx );
+    float m = i < 2 ? uOctM.x : uOctM.y, n = m;
+    if ( vis > 0.0 ) {
+      vec2 scale = vec2( an, 1.0 ) * f;
+      vec2 x = R * ( qa * scale ) + vec2( 13.7, 5.3 ) * float( i );
+      float t = ts + 7.0 * float( i );
+      n = skyCloudN( x, t );
+      if ( i < 2 ) edge += amp * vis * ( n - skyCloudN( x + R * ( lightStep * scale ), t ) );
+      else n = mix( n, 1.0 - abs( 2.0 * n - 1.0 ), uCld2.y );
+    }
+    float v = amp * mix( m, n, vis );
     if ( i < 2 ) cs += v; else fs += v;
     R = mat2( 0.80, -0.60, 0.60, 0.80 ) * R;
     f *= 2.03; amp = i == 1 ? 1.0 : amp * ( i < 1 ? uCld3.w : uCld2.z ); ts *= 1.6;   // finer cells live shorter (~ size^(2/3))
   }
   float C = ( cs - uGNorm.x ) / uGNorm.y, T = ( fs - uGNorm.z ) / uGNorm.w;
+  // Thinning toward the light brightens a bank's rim. A deeper bank in that direction shades its underside.
+  edge /= uGNorm.y;
+  float bank = C + uCld.w;
+  cloudLight = smoothstep( -0.9, 0.55, bank ) * ( 0.15 * clamp( edge, -1.0, 1.0 ) - 0.045 * smoothstep( -0.25, 1.5, bank - edge ) );
   // clear sky is smooth, cloud is textured: the cloudlets' contrast grows with the bank's
   return ( C + T * ( uMix.x + uMix.y * smoothstep( uMix.w, 1.2, C ) ) ) / uMix.z;
 }
 #endif
+
+// Cool, thin gaps above the amber horizon. Illuminated cloud retains its
+// peach colour higher up. Use a world ray so this holds during look-around.
+vec3 skyAfterglow( vec3 c ) {
+  if ( uTwilight.x <= 0.0 ) return c;
+  vec3 d = normalize( vSkyW - cameraPosition );
+  float up = smoothstep( 0.075, 0.39, d.y );
+  float l = skyLum( c );
+  float clear = 1.0 - smoothstep( 0.22, 0.45, l );
+  vec3 upper = mix( c, vec3( 0.64, 0.83, 1.34 ) * l, up * ( 0.42 + 0.55 * clear ) );
+  float glow = pow( max( 0.0, dot( d, uSkySun ) ), 11.0 );
+  vec3 lit = upper * ( 1.0 - 0.19 * up ) + vec3( 0.19, 0.085, 0.023 ) * glow * ( 1.0 - up );
+  // A soft shoulder for the brightest edges of the cloud banks.
+  vec3 excess = max( lit - 0.76, 0.0 );
+  return mix( c, lit - excess + excess / ( 1.0 + 4.2 * excess ), uTwilight.x );
+}
 
 vec3 skyShade( vec3 orig ) {
   vec3 d = normalize( vSkyW - cameraPosition );
@@ -231,10 +283,12 @@ vec3 skyShade( vec3 orig ) {
   float pxAng = 0.5 * ( length( dFdx( d ) ) + length( dFdy( d ) ) );
   vec2 p = skyDeck( d );
   vec3 col = orig;
-  // the light the stars' cloud test compares with: a ~4-5 deg box on both meshes (as in round 8)
-  vec3 muStar = diffuse * textureLod( map, vMapUv, uLod ).rgb;
+  float night = uTwilight.y;
+  // Neither the sunset photo detail nor stars show through a clear Day sky.
+  if ( uTwilight.w >= 1.0 ) return orig;
 
 #ifndef SKY_CLOUDS
+  if ( uTwilight.z + uTwilight.w >= 1.0 ) return orig;
 #ifdef SKY_UNDER_INSET
   // the dome: under the inset (opaque, drawn after it) nothing of this pixel is seen
   if ( azDeg > uRect.x + 0.3 && azDeg < uRect.y - 0.3 && elDeg > uRect.z + 0.3 && elDeg < uRect.w - 0.3 ) return uDebug > 4.5 && uDebug < 5.5 ? vec3( 1.0, 0.0, 1.0 ) : orig;
@@ -243,35 +297,43 @@ vec3 skyShade( vec3 orig ) {
   // the live clouds replace the photo's, fading into the baked inset over its last ~2.5 deg (beyond the camera's range)
   float env = smoothstep( uRect.x + 0.3, uRect.x + 2.8, azDeg ) * ( 1.0 - smoothstep( uRect.y - 2.8, uRect.y - 0.3, azDeg ) )
             * smoothstep( uRect.z + 0.3, uRect.z + 2.8, elDeg ) * ( 1.0 - smoothstep( uRect.w - 2.8, uRect.w - 0.3, elDeg ) );
+  vec2 deckFootprint = fwidth( p );  // take derivatives before branching at the inset border
+  if ( uTwilight.z > 0.0 && env > 0.0 ) kmDayCloud = vec3( skyDayBanks( d, 7 ), env );
+  if ( uTwilight.z + uTwilight.w >= 1.0 ) return orig;
   if ( env > 0.0 ) {
-    // the photo's light here (broad: the sunset glow and its hue across the sky, not its clouds)
-    vec4 s1 = textureLod( uStat1, vMapUv * uStatScale, 0.0 );
-    vec3 mu = s1.rgb, bx = textureLod( uStat2, vMapUv * uStatScale, 0.0 ).rgb;
-    float sd = max( s1.a, 0.003 );
-    float g = skyCloudG( p, fwidth( p ) ) + uCld.w;
-    // the field's normal quantile -> the photo's own z at that quantile: the photo's cover, gaps and brightest cores
-    float z = skyZq( 0.5 + 0.5 * tanh( 0.7978846 * ( g + 0.044715 * g * g * g ) ) );
-    // the brightest cores take the photo's own core hue (its brightest texels' colour residual: orange on the pink line),
-    // more in some clouds than others (a slow field carried with them)
-    vec2 pk = ( p - uCWind * uTime ) * 2.3;
-    float core = smoothstep( 0.9, 2.2, z ) * uCore.w * ( 0.55 + 0.9 * skyCloudN( pk + vec2( 41.0, 7.0 ), uTime * uCld2.x * uFlow * 0.8 ) );
-    vec3 cc = max( mu + bx * ( sd * z ) + uCore.xyz * ( sd * core ), vec3( 0.0 ) );
-    // light: lit cloud turns a little more orange or rose in patches that drift with the clouds (luminance kept), +-1 % in
-    // brightness; the horizon colour wanders a little warmer / cooler over minutes
-    vec2 pc = p - uCWind * uTime;
-    float lit = smoothstep( 0.35, 0.8, skyLum( mu ) ) * smoothstep( -0.5, 1.5, z );
-    float nl = skyEvo( pc * 1.4 + vec2( 9.1, 4.4 ), uTime / uLightTau );
-    cc *= 1.0 + nl * ( uLight * ( 0.7 + 0.6 * lit ) + uLightTint * lit * vec3( 1.0, -0.197, -1.0 ) );
-    float hue = uHue * ( 0.6 * sin( uTime * 0.031 ) + 0.4 * sin( uTime * 0.0187 ) );
-    cc *= vec3( 1.0 + 0.85 * hue, 1.0, 1.0 - hue );
-    // some clouds glow a more vivid coral, others a duller pink (the photo's saturation varies at the same brightness):
-    // chroma x (1 +- uCore2.x) over cloud-sized patches carried with them, mostly on the lit parts; luminance kept
-    float sv = ( skyCloudN( pk * 0.6 + vec2( 5.0, 23.0 ), uTime * uCld2.x * uFlow * 0.6 ) - 0.5 ) * 2.6;
-    float Lc = skyLum( cc );
-    cc = max( vec3( Lc ) + ( cc - vec3( Lc ) ) * ( 1.0 + uCore2.x * clamp( sv, -1.0, 1.0 ) * ( 0.4 + 0.6 * smoothstep( -0.6, 1.2, z ) ) ), vec3( 0.0 ) );
-    col = mix( orig, cc, env );
-    if ( uDebug > 0.5 && uDebug < 1.5 ) col = vec3( 0.5 + 0.2 * g );
-    else if ( uDebug > 1.5 && uDebug < 2.5 ) col = vec3( 0.5 + 0.2 * z );
+    float cloudLight;
+    float g = skyCloudG( p, deckFootprint, cloudLight ) + uCld.w;
+    kmSkyCloud = vec2( smoothstep( -0.30, 1.65, g ), cloudLight ) * env;
+    if ( night < 1.0 ) {
+      // the photo's light here (broad: the sunset glow and its hue across the sky, not its clouds)
+      vec4 s1 = textureLod( uStat1, vMapUv * uStatScale, 0.0 );
+      vec3 mu = s1.rgb, bx = textureLod( uStat2, vMapUv * uStatScale, 0.0 ).rgb;
+      float sd = max( s1.a, 0.003 );
+      // the field's normal quantile -> the photo's own z at that quantile: the photo's cover, gaps and brightest cores
+      float z = skyZq( 0.5 + 0.5 * tanh( 0.7978846 * ( g + 0.044715 * g * g * g ) ) );
+      // the brightest cores take the photo's own core hue (its brightest texels' colour residual: orange on the pink line),
+      // more in some clouds than others (a slow field carried with them)
+      vec2 pk = ( p - uCWind * uTime ) * 2.3;
+      float core = smoothstep( 0.9, 2.2, z ) * uCore.w * ( 0.55 + 0.9 * skyCloudN( pk + vec2( 41.0, 7.0 ), uTime * uCld2.x * uFlow * 0.8 ) );
+      vec3 cc = max( mu + bx * ( sd * z ) + uCore.xyz * ( sd * core ), vec3( 0.0 ) );
+      // light: lit cloud turns a little more orange or rose in patches that drift with the clouds (luminance kept), +-1 % in
+      // brightness; the horizon colour wanders a little warmer / cooler over minutes
+      vec2 pc = p - uCWind * uTime;
+      float lit = smoothstep( 0.35, 0.8, skyLum( mu ) ) * smoothstep( -0.5, 1.5, z );
+      float nl = skyEvo( pc * 1.4 + vec2( 9.1, 4.4 ), uTime / uLightTau );
+      cc *= 1.0 + nl * ( uLight * ( 0.7 + 0.6 * lit ) + uLightTint * lit * vec3( 1.0, -0.197, -1.0 ) );
+      float hue = uHue * ( 0.6 * sin( uTime * 0.031 ) + 0.4 * sin( uTime * 0.0187 ) );
+      cc *= vec3( 1.0 + 0.85 * hue, 1.0, 1.0 - hue );
+      // some clouds glow a more vivid coral, others a duller pink (the photo's saturation varies at the same brightness):
+      // chroma x (1 +- uCore2.x) over cloud-sized patches carried with them, mostly on the lit parts; luminance kept
+      float sv = ( skyCloudN( pk * 0.6 + vec2( 5.0, 23.0 ), uTime * uCld2.x * uFlow * 0.6 ) - 0.5 ) * 2.6;
+      float Lc = skyLum( cc );
+      cc = max( vec3( Lc ) + ( cc - vec3( Lc ) ) * ( 1.0 + uCore2.x * clamp( sv, -1.0, 1.0 ) * ( 0.4 + 0.6 * smoothstep( -0.6, 1.2, z ) ) ), vec3( 0.0 ) );
+      cc *= 1.0 + cloudLight * smoothstep( 2.0, 7.0, elDeg );
+      col = mix( orig, cc, env );
+      if ( uDebug > 0.5 && uDebug < 1.5 ) col = vec3( 0.5 + 0.2 * g );
+      else if ( uDebug > 1.5 && uDebug < 2.5 ) col = vec3( 0.5 + 0.2 * z );
+    }
   }
 #endif
   // ---- high wisps: streaks on a higher, faster layer with its own heading; they bend, and form and fade (threshold on a slowly
@@ -285,25 +347,38 @@ vec3 skyShade( vec3 orig ) {
     float n = skyFbm( vec3( pa.x * 0.9, pa.y * 7.0, 3.0 + uTime * 0.009 * uFlow ) );
     float th = 0.60 - 0.025 * uFlow * skyEvo( pa * vec2( 0.35, 1.2 ), uTime / 45.0 );
     float a = smoothstep( th - 0.14, th + 0.14, n ) * 0.28 * uWisps * wispFade;
+    kmSkyCloud.x = mix( kmSkyCloud.x, 1.0, min( a, 1.0 ) );
     col = mix( col, col * 1.32 + vec3( 0.045, 0.02, 0.04 ), a );
   }
 
-  // ---- stars, galaxy, shooting star, satellite: world-fixed, hidden by bright cloud
+  // Forward scattering brightens and softens the sunward sky. Apply on both meshes before the visitor's tint.
+  if ( night < 1.0 && uDebug < 0.5 ) col += 0.21 * skyLum( col ) * pow( max( dot( d, uSkySun ), 0.0 ), 7.0 );
+
+  // At night optical coverage masks the stars independently of the light on the clouds.
   if ( uStars > 0.0 ) {
-    float ratio = skyLum( col ) / max( skyLum( muStar ), 1e-3 );
-    float clear = 1.0 - smoothstep( 0.92, 1.30, ratio );
+    float clear = 1.0 - kmSkyCloud.x;
+    if ( night < 1.0 ) {
+      vec3 muStar = diffuse * textureLod( map, vMapUv, uLod ).rgb;
+      float ratio = skyLum( col ) / max( skyLum( muStar ), 1e-3 );
+      clear = mix( 1.0 - smoothstep( 0.92, 1.30, ratio ), clear, night );
+    }
     float horizon = smoothstep( 3.0, 15.0, elDeg );
     float vis = clear * horizon * mix( 0.85, 1.0, smoothstep( 8.0, 22.0, elDeg ) ) * uStars;
     if ( vis > 0.004 ) {
       gScint = 1.0 + 1.1 * ( 1.0 - smoothstep( 4.0, 22.0, elDeg ) );      // stars low in the sky scintillate harder
-      vec3 gal = skyGalaxy( d );
-      vec3 stars = skyStarLayer( ae, 0.0227, 0.36, 0.00075, pxAng, 0.55, 1.7, 1.0, false )          // 1.3 deg cells: the bright ones
-                 + skyStarLayer( ae, 0.0098, 0.20 + 0.45 * gal.z, 0.00060, pxAng, 0.16, 0.8, 2.0, false )         // 0.56 deg cells
-                 + skyStarLayer( ae, 0.0049, clamp( 0.015 + 1.3 * gal.z, 0.0, 0.92 ), 0.00050, pxAng, 0.14, 0.6, 3.0, true );   // 0.28 deg: dense in the band
-      vec3 gcol = gal.x > 0.002 ? mix( vec3( 1.0, 0.66, 0.92 ), vec3( 0.62, 0.62, 1.0 ), skyFbm( d * 5.0 + 2.0 ) ) * gal.x * 0.34 * uGalaxy : vec3( 0.0 );
-      float met = skyMeteor( ae, pxAng ) * uShoot;
-      float sat = skySatellite( ae, pxAng ) * uShoot;
-      col += ( stars + gcol * ( 1.0 - 0.5 * gal.y ) + vec3( 1.0, 0.95, 0.92 ) * met * 2.2 + vec3( 1.0, 0.97, 0.9 ) * sat * 0.9 ) * vis;
+      gScint *= 1.0 - 0.85 * night;
+      vis *= mix( 0.115, 0.16, night );
+      float gal = 0.0;
+      vec3 stars = skyStarLayer( ae, 0.0227, 0.36, 0.00075, pxAng, 0.55, 1.7, 1.0 );
+      if ( night > 0.001 ) {
+        gal = skyGalaxy( d );
+        stars += night * skyStarLayer( ae, 0.017, 0.05 + 0.07 * gal, 0.00050, pxAng, 0.12, 0.63, 2.0 );
+      }
+      vec3 gcol = vec3( 0.008, 0.011, 0.018 ) * gal * night * uGalaxy;
+      float met = skyMeteor( ae, pxAng ) * uShoot * mix( 2.2, 0.68, night );
+      float sat = skySatellite( ae, pxAng ) * uShoot * mix( 0.9, 0.27, night );
+      kmSkyStars = ( stars + gcol + vec3( 1.0, 0.95, 0.92 ) * met + vec3( 1.0, 0.97, 0.9 ) * sat ) * vis;
+      col += kmSkyStars;
     }
   }
   return col;
@@ -328,7 +403,7 @@ function patchMaterial(mat, shared, clouds, inset, underInset = false) {
       .replace('#include <map_pars_fragment>', `#include <map_pars_fragment>\n${clouds ? '#define SKY_CLOUDS\n' : ''}${underInset ? '#define SKY_UNDER_INSET\n' : ''}${FRAG_FUNCS}`)
       .replace('#include <map_fragment>', '#include <map_fragment>\n#ifdef USE_MAP\n  diffuseColor.rgb = skyShade( diffuseColor.rgb );\n#endif');
   };
-  mat.customProgramCacheKey = () => `kmAnimatedSky12:${clouds ? 'clouds' : 'stars'}:${inset ? 'inset' : 'dome'}:${underInset ? 'under' : 'all'}`;
+  mat.customProgramCacheKey = () => `kmAnimatedSky16:${clouds ? 'clouds' : 'stars'}:${inset ? 'inset' : 'dome'}:${underInset ? 'under' : 'all'}`;
   mat.needsUpdate = true;
 }
 
@@ -613,28 +688,37 @@ export function createAnimatedSky(dome, detail, opt = {}) {
   const cld = new THREE.Vector4(1.1, 0.5, 0.7, cover);
   // x: shape-change rate of the base octave (noise cells / s), y: billow share of the cloudlet octaves, z: the fine octaves'
   // gain, w: the bands' heading on the deck (rad; 40 deg on the deck rises ~12 deg to the right on screen)
-  const cld2 = new THREE.Vector4(1 / 45, 0.75, 0.75, 40 * DEG);
+  const cld2 = new THREE.Vector4(1 / 45, 0.62, 0.68, 40 * DEG);
   // x: the coarse octaves' scale along the bands, y / z: cells narrower than this many px fade out / are in full, w: the
   // second coarse octave's gain
-  const cld3 = new THREE.Vector4(0.55, 0.8, 1.8, 0.55);
+  const cld3 = new THREE.Vector4(0.55, 1.7, 4.0, 0.55);
   // the fine octaves' contrast: lam everywhere + kap in the banks (clear sky smooth, cloud textured)
   // (gate: the bank level, in C's std, from which the texture grows)
-  const MIX = { lam: 0.05, kap: 1.3, gate: -0.25 };
+  const MIX = { lam: 0.05, kap: 1.08, gate: -0.25 };
   const norm = cloudNorm(noise, cld2.y, cld2.z, cld3.w, MIX.lam, MIX.kap, MIX.gate);
-  const shared = {
+  // Share the same wind, clock and noise sampler with the hills. When the
+  // live deck is disabled, the static sky has no moving ground shadows.
+  const cloudUniforms = {
     uTime: { value: opt.time ?? 0 },
     uCWind: { value: cWind },
+    uCld: { value: cld }, uCld2: { value: cld2 },
+    uFlow: { value: flow },
+    uSkyNoise: { value: noiseTex },
+  };
+  const shared = {
+    ...cloudUniforms,
+    uSkySun: { value: SUN_DIRECTION },
+    uSkyMoon: { value: MOON_DIRECTION },
+    uTwilight: { value: new THREE.Vector4(0, 0, 0, 0) },
     uWispWind: { value: wispWind },
-    uCld: { value: cld }, uCld2: { value: cld2 }, uCld3: { value: cld3 },
+    uCld3: { value: cld3 },
     uOctM: { value: norm.octM }, uGNorm: { value: norm.norm }, uMix: { value: norm.mix },
     uCore: { value: new THREE.Vector4(...(stats?.coreTint ? stats.coreTint.toArray() : [0, 0, 0]), 1) },
     uCore2: { value: new THREE.Vector4(0.28, 0, 0, 0) },   // x: the clouds' chroma variation
     uZq: { value: stats?.zq ?? new Float32Array([-1.6, -1.3, -1.1, -0.9, -0.7, -0.5, -0.35, -0.2, -0.05, 0.1, 0.25, 0.42, 0.6, 0.82, 1.1, 1.5, 2.4]) },
     uLight: { value: 0.01 * Math.min(flow, 1) }, uLightTint: { value: 0.035 * Math.min(flow, 1) }, uLightTau: { value: 80 / slow },
     uHue: { value: 0.015 * Math.min(flow, 1) },
-    uFlow: { value: flow },
     uRect: { value: new THREE.Vector4(...rect) },
-    uSkyNoise: { value: noiseTex },
     uStat1: { value: stats?.stat1 ?? null }, uStat2: { value: stats?.stat2 ?? null },
     uStatScale: { value: stats?.scale ?? new THREE.Vector2(1, 1) },
     uWisps: { value: opt.wisps ?? 1 },
@@ -652,6 +736,7 @@ export function createAnimatedSky(dome, detail, opt = {}) {
 
   return {
     uniforms: shared, patched, state,
+    cloudUniforms: stats ? cloudUniforms : null,
     /** Advance the sky clock (seconds). */
     update(dt) { state.time += dt; shared.uTime.value = state.time; },
     setTime(t) { state.time = t; shared.uTime.value = t; },

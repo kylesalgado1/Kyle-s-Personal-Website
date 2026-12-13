@@ -30,7 +30,12 @@ npm test                    # GLB contract tests (< 1 s)
 
 | URL | What it shows |
 | --- | --- |
-| `/kylemodel/web/` | Kyle in the sunset environment, through the photo's camera, with the idle and a small pointer look-around |
+| `/kylemodel/web/` | Saved Sunset color or Golden hour on the first visit, with the photo camera, idle animation and pointer look-around |
+| `?skytint=original`, `?skytint=golden` | Start with Sunset pink or Golden hour. The sky picker also accepts custom colors. |
+| `?skytint=day`, `?skytint=cloudy` | Start in Day with full cloud cover. |
+| `?skytint=clear` | Start in Day with a clear sky. |
+| `?skytint=night`, `?skytint=black`, `?skytint=000000` | Start at night. Select Night or choose pure black in the Sunset palette for the same result. |
+| `?noreal`, `?nodof` | Use the original scenery or turn off only the desktop background blur |
 | `?noenv` | the character alone, lit by the same sky (the snapshot `textures/env_sky_light_equirect.png`) |
 | `?inspect` | orbit around the head (with or without the environment) |
 | `?capture=<name>` | a still at the photo framing (1086x1448, idle frozen), written to `previews/<name>.png` (names `[a-z0-9-]+`) |
@@ -50,6 +55,40 @@ stays within 1.5 Mpx (phones), else down to 1.5.
 
 While `kylemodel.glb` is missing, the live view shows `web/placeholder.glb` (a mannequin from
 `tools/make_placeholder.py`, `npm run placeholder`) with a status note; a capture never falls back.
+
+## Day, Sunset and Night
+
+Sunset starts at Golden hour. Picking a different preset or a custom color updates the Sunset button
+and saves that choice in this browser. Its reset arrow restores Golden hour and clears the saved
+color. A `?skytint` link overrides the opening view without saving a new preference.
+
+Select Day in the sky picker, then Clear or Cloudy. Both accept all
+seven palette colors and custom colors. Changing weather keeps the color. The reset arrow restores the
+natural sky for the current weather. Day remembers those choices until the page reloads. Even black
+stays in daylight here. Select Night for moonlight.
+
+Clear uses a high sun and a cloudless gradient that lightens toward the horizon. Cloudy uses a
+continuous layer of moving clouds in `web/sky_anim.js`. The hills sample the broad shapes of that
+same layer to cast soft, drifting shadows. To preview a combination from the console, use
+`__kyle.skyTint.set({ weather: 'clear', color: 'lavender' })` or
+`__kyle.skyTint.set({ weather: 'cloudy', color: '#db916d' })`.
+
+The sun and moon directions in `web/sunset.js` drive the clouds, terrain and surface lighting. During loading,
+`web/hills.js` tests the ridges towards both light sources. `web/neighborhood.js` stores their ground shadows
+in two channels of one texture. `web/grass.js` plants one instanced mesh on the lot, with fewer blades on phones.
+`web/neighborhood_lights.js` locates the streetlamp lenses in each GLB and groups connected window panes.
+The light pattern stays fixed as the camera moves. All five lamps share one draw for scattering at night.
+
+The sky picker animates the light levels, fog and sky together. The live materials apply the changing gains
+when sampling the existing light probes. `web/portrait_light.js` also compensates for the overlapping photo
+projection under the bangs on the original model. This correction uses the head and hair shell UVs and leaves
+the source textures intact. Other models keep their own textures and receive the same ambient and moon lighting.
+
+For a still with the live scenery and animated sky at time zero, use
+`?capture=day-preview&real&sky&skytint=day`, `?capture=golden-preview&real&sky&skytint=golden`
+or `?capture=night-preview&real&sky&skytint=night`.
+Plain `?capture=<name>` keeps the calibration view.
+Run `node --test tests/*.test.mjs` from `kylemodel/` to check terrain, grass, shadows and sky transitions.
 
 ## Portfolio menu
 

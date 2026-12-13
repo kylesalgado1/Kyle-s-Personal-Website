@@ -63,11 +63,12 @@ import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { ENV_URL_DEFAULT, loadEnvironment } from './environment.js';
 import { KyleCharacter, Follower, LIGHT_FALLBACK, readExtra } from './character.js';
-import { LightSlot, SKY_TINT_PRESETS, gradeSrgb } from './sky_tint.js';
-import { createSkyColorUI } from './sky_color_ui.js';
+import { LightSlot, LIGHT, SKY_TINT_PRESETS, gradeSrgb, skyPaleness } from './sky_tint.js';
+import { createSkyColorUI, createSunsetPreference } from './sky_color_ui.js';
 import { Breeze } from './breeze.js';
 import { HairStrands } from './hair_strands.js';
 import { createEnvRealism, defaultParams as realDefaults } from './env_real.js';
+import { installPortraitLight } from './portrait_light.js';
 import { phoneMode, FrameCap } from './phone.js';
 
 const params = new URLSearchParams(location.search);
@@ -95,11 +96,13 @@ const SKY = (params.has('nosky') || (CAPTURE !== null && !params.has('sky'))) ? 
   galaxy: numParam('galaxy', 1, 0, 4), shoot: numParam('shoot', 1, 0, 4), time: numParam('skytime', 0, 0, 1e6),
 };
 // (round 10) The sky's colour (sky_tint.js, environment.js change 8): the picker (bottom right, live view with the
-// environment) recolours the sky at the same brightness, and the light on Kyle and the scenery follows it. ?skytint=<preset id
-// or colour> starts with that colour (lavender, twilight, peach, golden, coral, aurora, original; or a hex like b9a3e3),
+// environment) recolours the sky and fades the entire scene into night for dark picks. ?skytint=<preset id
+// or colour> starts with that colour (lavender, twilight, peach, golden, coral, aurora, original, day, cloudy, clear, night, black or a hex like b9a3e3),
 // also under ?capture; ?capture without it leaves every material unpatched (the calibration stills, bit for bit).
 const SKY_TINT_ARG = params.get('skytint');
 const SKY_TINT_ON = !NOENV && (CAPTURE === null || SKY_TINT_ARG !== null);
+const night = { value: 0 };
+const portraitGain = { value: new THREE.Vector3(1, 1, 1) };
 // How strongly the lights take the new sky's hue (sky_tint.lightTint: a tint of the calibrated white light in the new sky's
 // hue, its chroma growing with how far the sky moved; Kyle's face keeps its brightness). 0 = the original light, 1 = the
 // default, up to 2. Integrator: tune here or with ?tintkyle= ?tintscene=.
@@ -240,7 +243,7 @@ async function setupStrandHair() {
     const caps = renderer.capabilities;
     const phone = STRAND_HAIR_PHONE || (!params.has('strandfull') && (SOFTWARE_GL || caps.maxSamples < 4 || caps.maxTextureSize < 8192));
     const count = phone ? (data.hdr.phone_prefix || data.hdr.strands) : data.hdr.strands;
-    const S = m.StrandHair.fromData(charGltf, data, { character, hybrid: strands.hb, breeze, count });
+    const S = m.StrandHair.fromData(charGltf, data, { character, hybrid: strands.hb, breeze, count, night, portraitGain });
     S.setCount(count);
     // after the shadows' set-up (it lists the root's meshes as the GLB's: __kyle.character is set right after it)
     await untilFrame(() => !!window.__kyle.character && load.env !== 'loading' && load.env !== 'ready' && !load.swap?.busy && !load.warm);
@@ -280,19 +283,16 @@ function settleStill(cam = camera) {
   shadows?.update(true, true);
 }
 // ---- end hair ----
-// (2026-12-04) Environment realism (env_real.js + environment.js change 9): the scenery's materials graded and broken up
-// toward the reference photo, and the photo's portrait-mode background defocus. The sky and Kyle are untouched. Live only:
-// ?noreal turns both off, ?nodof only the defocus; never under ?capture unless ?real (the calibration stills, bit for bit).
+// Live scenery and background defocus. ?noreal also keeps the original pink sky.
+// Calibration captures require ?real to opt in, and an explicit ?skytint to recolour the sky.
 const REAL_ON = !NOENV && !params.has('noreal') && (CAPTURE === null || params.has('real'));
 const DOF_ON = REAL_ON && !params.has('nodof');
-// ?dof=<rad>: 0.00025 matches the photo's midground sharpness (high-pass detail of the houses, measured at the photo framing);
-// 0.0003 keeps a little falloff so the far town never reads crisper than the near ground (blind rounds 4-5: judges
-// preferred 0.0004 on the desk view and 0.00025 on the phone and photo views)
-const DOF = { angle: numParam('dof', 0.0003, 0, 0.02), start: 30, gamma: 1.3, taps: 16, maxFrac: 0.0016 };
+// Keep the road and front bank sharp. Let the town and hills fall off gradually behind them.
+const DOF = { angle: numParam('dof', 0.0004, 0, 0.02), start: 65, gamma: 1.3, taps: 12, maxFrac: 0.0016 };
 const SCENE_VEIL = numParam('sceneveil', 0.4, 0, 1);       // environment.js change 12: the veil's share on the scenery
 // the scenery's local contrast (environment.js change 11) and the thinner valley haze (change 10)
-const CLARITY = { strength: numParam('clarity', 0.25, 0, 1), lo: 0.8, hi: 1.25, fade: 2, near: [12, 35, 0.2] };   // near: 20 % up to 12 m, full from 35 m (the near lot not crunchy)
-const HAZE_VALLEY = REAL_ON && !params.has('novalley') ? { min: 0.45, d0: 900, d1: 1700, cool: [0.92, 0.97, 1.04] } : null;
+const CLARITY = { strength: numParam('clarity', 0.14, 0, 1), lo: 0.9, hi: 1.15, fade: 2, near: [12, 35, 0.2] };
+const HAZE_VALLEY = REAL_ON && !params.has('novalley') ? { min: 0.52, d0: 380, d1: 1900, cool: [0.77, 1, 1.29] } : null;
 // (2026-12-02) The portfolio UI (portfolio_ui.js + the user's content.js): live view only.
 const UI_ON = CAPTURE === null && !INSPECT && !params.has('noui');
 // (2026-12-02) The loading screen (loader.js): null when it is off (?capture, ?inspect, ?noloader) or did not run.
@@ -445,8 +445,7 @@ const baseQuat = new THREE.Quaternion();
 const look = { x: 0, y: 0, tx: 0, ty: 0 };
 let frameInfo = null;
 let env = null, character = null, charGltf = null, controls = null, breeze = null, strands = null, envReal = null;
-// (round 10) the sky's colour: Kyle's untinted subject light (prepareCharacter's), the light slot that follows the sky, set-up
-let subjectLight = null, subjectSlot = null, skyTintSetup = null;
+let skyTintSetup = null;
 // envInfo.mode: 'environment' (requested; loaded once it is in the scene), 'noenv', or 'sky-fallback' (the
 // environment failed: the character stays under its sky snapshot); light: what lights the character
 const envInfo = { mode: NOENV ? 'noenv' : 'environment', url: NOENV ? NOENV_SKY : ENV_URL, loaded: false, light: null };
@@ -659,7 +658,14 @@ function tintUI() {
   const p = env?.tint?.tint.current;
   if (!ui?.tint || !p || p === uiTint) return;
   uiTint = p;
-  ui.tint(p.on ? (c) => gradeSrgb(c, p) : null);
+  ui.tint(p.on ? (c) => gradeSrgb(c, p) : null, (p.overcast ?? 0) + (p.clear ?? 0));
+}
+// Called by the sky spring, including instant picks and calibration stills.
+// All materials see the same night weight before the next draw.
+const HILL_LIFT = numParam('hilllift', 0.8, 0, 1);
+function updateLighting(p) {
+  night.value = p.night ?? 0;
+  envReal?.setLighting(skyPaleness(p), HILL_LIFT, p.overcast ?? 0, p.clear ?? 0);
 }
 /** The portfolio UI, with the user's content.js. A mistake in content.js never stops the scene: the status line says so. */
 async function setupUI() {
@@ -772,11 +778,6 @@ async function prepareCharacter(gltf) {
     environmentGain: dome ? (env.extras?.environment_gain || [1, 1, 1]) : envLightGain,
   });
   if (dome) envInfo.light = 'environment';
-  subjectLight = prep.ibl;
-  if (subjectSlot) {     // (round 10) relit while the sky's colour follows: from the new untinted light
-    subjectSlot.reset({ texture: prep.ibl, scale: 1 }, prep.multiplier);
-    env?.tint?.tint.relight();
-  }
   Object.assign(envInfo, {
     subjectGain: prep.subjectGain, subjectMultiplier: prep.multiplier, subjectFront: prep.frontIrradiance,
     envLightGain: prep.envLightGain, subjectMaterials: prep.materials, lightWarnings: prep.warnings,
@@ -802,22 +803,20 @@ function updateLensSubject() {
 }
 
 /** (2026-12-04) The environment-realism patches, before the warm-up compiles anything (env_real.js, environment.js change 9). */
-// ---- phone (2026-12-05) ----
-/** Phone mode: the sky (dome, then its detail inset) draws after the opaque scenery and Kyle, so its procedural clouds and
- *  stars are shaded only where the sky shows (it writes no depth and keeps its depth test: the same picture). */
-function phoneEnvironment(e) {
-  if (!PHONE) return;
+/** Draw the sky after the opaque scene on both tiers. Its depth test rejects
+ *  hidden pixels before evaluating the animated clouds and star fields. */
+function drawSkyLast(e) {
+  if (!PHONE && !REAL_ON) return;
   e.gltf.scene.traverse((o) => {
     if (!o.isMesh) return;
     if (o === e.dome) o.renderOrder = 1e6;
     else if (/sky[_ ]detail/i.test(`${o.name} ${o.parent?.name || ''}`)) o.renderOrder = 1e6 + 0.5;
   });
 }
-// ---- end phone ----
 function setupRealism(e) {
-  if (!REAL_ON) return;
+  if (!REAL_ON || envReal) return;
   try {
-    envReal = createEnvRealism(e.gltf.scene, { params: realDefaults() });
+    envReal = createEnvRealism(e.gltf.scene, { params: realDefaults(), phone: !!PHONE, night, cloudUniforms: e.sky?.cloudUniforms });
     if (DOF_ON && !PHONE) e.lens?.setDof(DOF);          // phone: off (at most ~1 device px of blur there; ~a third of the frame)
     if (CLARITY.strength > 0) e.lens?.setClarity(CLARITY);
     e.lens?.setSceneVeil?.(SCENE_VEIL);
@@ -935,35 +934,29 @@ function markReady() {
 }
 
 // ---------------------------------------------------------------- the sky's colour (round 10)
-/** Kyle's light: every character material's environment map and its brightness scale (what prepareCharacter set, or a
- *  tinted rebuild). The same map object keeps every program; a new one of the same size reuses the compiled ones. */
-function setCharacterLight(texture, scale) {
-  charGltf.scene.traverse((o) => {
-    if (!o.isMesh) return;
-    for (const m of Array.isArray(o.material) ? o.material : [o.material]) {
-      if (!m || !('envMap' in m)) continue;
-      m.envMap = texture;
-      m.envMapIntensity = scale;
-    }
-  });
-}
-
 /** Once the environment's light is in: Kyle's light follows the sky's colour (a LightSlot next to the scenery's), the
  *  ?skytint colour is applied at once, and the live view gets the picker. Resolves when the start colour is fully lit. */
 async function setupSkyTint() {
   const t = env.tint;
-  if (t.sceneSlot) { t.sceneSlot.strength = SKY_TINT_LIGHT.scene; t.tint.relight(); }
-  subjectSlot = t.tint.addLight(new LightSlot({
-    name: 'kyle', strength: SKY_TINT_LIGHT.subject, mult: envInfo.subjectMultiplier,
-    original: { texture: subjectLight, scale: 1 },
-    build: t.buildProbe, apply: setCharacterLight,
+  if (t.sceneSlot) {
+    t.sceneSlot.strength = SKY_TINT_LIGHT.scene;
+    t.sceneSlot.gain = envReal?.gain;
+    t.tint.relight();
+  }
+  t.tint.addLight(new LightSlot({
+    // Keep the calibrated portrait light at the opening sunset. Other picker
+    // choices still ease in their own tint, including custom colours.
+    name: 'kyle', strength: SKY_TINT_LIGHT.subject, sunsetStrength: params.has('tintkyle') ? 1 : 0,
+    gain: portraitGain, nightBalance: LIGHT.nightKyle, dayBalance: LIGHT.dayKyle,
   }));
   envInfo.skyTint = { anchor: { hue: +t.anchor.hue.toFixed(1), chroma: +t.anchor.chroma.toFixed(4), measured: t.anchor.measured }, light: SKY_TINT_LIGHT };
-  if (SKY_TINT_ARG !== null && !t.tint.set(SKY_TINT_ARG, { instant: true })) {
+  const sunsetPreference = CAPTURE === null && !INSPECT ? createSunsetPreference() : null;
+  const initial = SKY_TINT_ARG ?? (CAPTURE === null && REAL_ON ? sunsetPreference?.color ?? 'golden' : null);
+  if (initial !== null && !t.tint.set(initial, { instant: true })) {
     console.warn(`Kyle viewer: ?skytint=${SKY_TINT_ARG} is not a preset or a colour`);
   }
-  if (CAPTURE === null && !INSPECT) {
-    try { createSkyColorUI({ tint: t.tint, anchor: t.anchor, presets: SKY_TINT_PRESETS, before: status }); } catch (err) {
+  if (sunsetPreference) {
+    try { createSkyColorUI({ tint: t.tint, anchor: t.anchor, presets: SKY_TINT_PRESETS, sunsetPreference, before: status }); } catch (err) {
       console.warn(`Kyle viewer: no sky colour picker (${errMsg(err)})`);
     }
   }
@@ -1066,7 +1059,7 @@ async function start() {
   if (!NOENV) {
     const envOpts = {
       haze: !params.has('nohaze'), lens: !params.has('nolens'), onProgress: onProgress('env'), attach: false,
-      sky: SKY, tint: SKY_TINT_ON, hazeValley: HAZE_VALLEY,
+      sky: SKY, tint: SKY_TINT_ON, hazeValley: HAZE_VALLEY, onLighting: updateLighting,
     };
     envPromise = delay(ENV_DELAY).then(() => loadEnvironment(renderer, scene, ENV_URL, envOpts));
     // ---- phone (2026-12-05): the phone file missing (not built, not deployed): the full environment instead ----
@@ -1077,7 +1070,7 @@ async function start() {
         return loadEnvironment(renderer, scene, ENV_URL_DEFAULT, envOpts);
       });
     }
-    envPromise.then((e) => { phoneEnvironment(e); setupRealism(e); load.pending = e; load.env = 'ready'; progress.env = 1; LOADER?.complete('env'); showProgress(); }, environmentFailed);
+    envPromise.then((e) => { drawSkyLast(e); setupRealism(e); load.pending = e; load.env = 'ready'; progress.env = 1; LOADER?.complete('env'); showProgress(); }, environmentFailed);
   }
   const charResult = await delay(MODEL_DELAY).then(loadCharacterGltf);
   if (!charResult.fallback) startStrandHairFetch();      // ---- hair (web port 2026-12-04): after the GLB (fix pass) ----
@@ -1119,6 +1112,11 @@ async function start() {
       lock: !params.has('nolock'), hybrid: STRAND_HAIR_ON,
     }).install();
     strands.enabled = STRANDS_ON;
+  }
+  // Layer the projection fix into the final map sample, ahead of the hair
+  // cuts. Leave untinted calibration captures and other models' UVs alone.
+  if (CAPTURE === null || SKY_TINT_ON) {
+    installPortraitLight(charGltf.scene, { night, portraitGain, photoAtlas: charResult.url === MODEL_DEFAULT });
   }
   if (STRAND_HAIR_ON && strands?.hb) strandHairReady = setupStrandHair();
   else if (STRAND_HAIR_ON) strandHairState = 'failed';

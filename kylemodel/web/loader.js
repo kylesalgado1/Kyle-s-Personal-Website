@@ -90,7 +90,7 @@
   function stage() {
     if (st.warm !== null || (st.bytes.model.done && (!st.env || st.bytes.env.done))) return 'Setting the scene…';
     if (!st.bytes.model.done) return st.any ? 'Loading Kyle…' : 'Loading…';
-    return 'Loading the sunset…';
+    return html.classList.contains('kl-day') ? 'Loading the sky…' : 'Loading the sunset…';
   }
   var lastStage = '';
   function announce(s) { if (s !== lastStage) { lastStage = s; live.textContent = s; } }

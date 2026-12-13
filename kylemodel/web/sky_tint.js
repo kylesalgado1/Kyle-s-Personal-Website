@@ -1,5 +1,5 @@
-// Sky colour for the Kyle viewer (round 10): the visitor picks the sky's colour (pink -> lavender, golden, blue...); every
-// sky pixel keeps its brightness, and the light on Kyle and on the scenery follows the new sky.
+// Sky colour for the Kyle viewer. The palette keeps the sunset's brightness.
+// Day and Night replace its illumination on the sky, portrait and scenery.
 //
 // The grade (GLSL kmSkyTint and its JS twin gradeLinear) works per colour in linear light, in OKLab:
 //   - the colour's hue is measured against the sky's own mean hue (the anchor, measured from the sky texture at start); the
@@ -12,21 +12,79 @@
 //     the same luminance until it fits: chroma is given up, never luminance, and nothing clips.
 //   Identity: hue = anchor, keep = 1, chroma = 1 (and the shader skips the grade while `on` is 0: bit for bit the original).
 //
-// Where it applies (environment.js change 8, main.js): the visible sky (dome + inset, after sky_anim's clouds and stars) and
-// the haze colour get the grade itself. The lights (Kyle's subject light, the scenery's scene.environment) take the new
-// sky's hue as a tint of their untinted light (lightTint, see "the light" below: the plain new / old sky ratio would light
-// Kyle cyan-green under a blue sky), rebuilt from the same probe at gain x tint and scaled so his face keeps its brightness.
+// At night a direction-dependent atmosphere replaces the photographed sunset. The same cloud deck
+// still moves in front of the stars. Its optical coverage and moon-facing edges come from sky_anim.js.
 import * as THREE from 'three';
+import { CLEAR_DIRECTION, daylight, MOON_DIRECTION } from './sunset.js';
 
 const DEG = Math.PI / 180;
 const TAU = 2 * Math.PI;
 const LUM = [0.2126, 0.7152, 0.0722];
+
+// OKLab lightness thresholds and linear radiance shared by the sky and its picker swatches.
+export const NIGHT = {
+  from: 0.42, full: 0.1,
+  zenith: [0.00085, 0.00155, 0.0043],
+  air: [0.018, 0.034, 0.072],
+  city: [0.045, 0.029, 0.015],
+  moon: [0.004, 0.007, 0.013],
+};
+
+// The clear sky and the unbroken marine layer share one horizon model.
+const DAY = {
+  clear: [0.038, 0.225, 0.595], clearHorizon: [0.67, 0.80, 0.94],
+  cloud: [0.475, 0.4835, 0.495], cloudHorizon: [0.70, 0.715, 0.725],
+  contrast: [0.67, 0.663, 0.65],
+  glow: [0.20, 0.18, 0.135],
+};
+
+// Both weather weights are absolute, so a direct Day to Night transition
+// uses Day for the entire non-night portion without a flash of sunset.
+function dayShare(p) {
+  const available = 1 - (p.night ?? 0);
+  return available > 0 ? clamp01(((p.overcast ?? 0) + (p.clear ?? 0)) / available) : 0;
+}
+function cloudShare(p) {
+  const day = (p.overcast ?? 0) + (p.clear ?? 0);
+  return day > 0 ? clamp01((p.overcast ?? 0) / day) : 0;
+}
+
+// Day colors are linear RGB premultiplied by dayMix. Reset fades smoothly
+// to the current weather's natural color, even during a weather change.
+function dayPalette(p) {
+  const clouds = cloudShare(p), mix = p.dayMix ?? 0;
+  const color = [p.dayR ?? 0, p.dayG ?? 0, p.dayB ?? 0];
+  // A longer path through clear air washes out the color at the horizon.
+  const haze = (0.32 - 0.13 * clouds) * mix + (0.1 + 0.1 * clouds) * luminance(color);
+  const blend = (a, b) => (a + (b - a) * clouds) * (1 - mix);
+  const top = color.map((v, i) => blend(DAY.clear[i], DAY.cloud[i]) + v * (0.62 + 0.38 * clouds));
+  const horizon = color.map((v, i) => blend(DAY.clearHorizon[i], DAY.cloudHorizon[i]) + 0.58 * v + haze);
+  // Preserve texture in both bright and dark tints without clipping the cloud tops.
+  const contrast = color.map((v, i) => DAY.contrast[i] * (1 - mix) + Math.min(1.55 * v, 1.52 * (mix - v), 0.65 * mix));
+  return { top, horizon, contrast, clouds };
+}
+
+// The ambient light picks up the selected hue, with no exposure change for
+// a grey pick. Black in the Day picker is charcoal, not a time change.
+function dayLightTint(p) {
+  if (!p.dayMix) return [1, 1, 1];
+  const rgb = [p.dayR, p.dayG, p.dayB];
+  const y = luminance(rgb);
+  return rgb.map(v => 1 + Math.max(-0.7, Math.min(1.3, (v - y) / (y + 0.12))) * p.dayMix);
+}
 
 // ------------------------------------------------------------------ GLSL
 /** Uniform declarations and kmSkyTint( vec3 linear ) -> vec3 linear (see the header). */
 export const TINT_GLSL = /* glsl */`
 uniform vec4 kmTintA;    // x: on (0 / 1), y: anchor hue, z: target hue (rad), w: share of each hue's offset from the anchor kept
 uniform float kmTintC;   // chroma scale
+uniform vec3 kmTintN;    // night, reciprocal baked sky luminance, share of Day
+uniform vec4 kmDayTint;  // ambient RGB gain and cloud fraction within Day
+uniform vec3 kmDayTop, kmDayHorizon, kmDayContrast;
+#ifndef KM_SKY_STARS
+varying vec3 vSkyW;
+uniform vec3 uSkyMoon;
+#endif
 vec3 kmOklab( vec3 c ) {
   vec3 lms = vec3( dot( c, vec3( 0.4122214708, 0.5363325363, 0.0514459929 ) ),
                    dot( c, vec3( 0.2119034982, 0.6806995451, 0.1073969566 ) ),
@@ -45,8 +103,7 @@ vec3 kmOklabToLinear( vec3 lab ) {
                dot( lms, vec3( -1.2684380046, 2.6097574011, -0.3413193965 ) ),
                dot( lms, vec3( -0.0041960863, -0.7034186147, 1.7076147010 ) ) );
 }
-vec3 kmSkyTint( vec3 c ) {
-  if ( kmTintA.x < 0.5 ) return c;
+vec3 kmSkyGrade( vec3 c ) {
   const vec3 LUMW = vec3( 0.2126, 0.7152, 0.0722 );
   vec3 p = max( c, vec3( 0.0 ) );
   float Y = dot( p, LUMW );
@@ -66,6 +123,71 @@ vec3 kmSkyTint( vec3 c ) {
   if ( hi > cap ) t = min( t, ( cap - Y ) / max( hi - Y, 1e-7 ) );
   if ( lo < 0.0 ) t = min( t, Y / max( Y - lo, 1e-7 ) );
   return mix( vec3( Y ), o, clamp( t, 0.0, 1.0 ) );                  // toward the grey of the same luminance: Y is kept
+}
+vec3 kmDaySky( vec3 c, vec3 d ) {
+  float height = max( d.y, 0.0 );
+  float air = exp( -6.5 * height );
+  vec3 sky = mix( kmDayTop, kmDayHorizon, air );
+  if ( kmDayTint.w < 1.0 ) {
+    float sun = max( dot( d, vec3( ${CLEAR_DIRECTION.toArray()} ) ), 0.0 );
+    sky += ( 1.0 - kmDayTint.w ) * ( 1.0 - air ) * pow( sun, 8.0 ) * vec3( ${DAY.glow} );
+  }
+  if ( kmDayTint.w <= 0.0 ) return sky;
+  // The animated sky supplies optical depth and lighting across each bank.
+  // For static captures retain the photographed texture's cloud detail.
+  float ratio = dot( c, vec3( 0.2126, 0.7152, 0.0722 ) ) * kmTintN.y;
+  vec2 field = ( ratio - 1.0 ) * vec2( 3.0, 0.32 );
+  #ifdef KM_SKY_STARS
+    field = mix( field, kmDayCloud.xy, kmDayCloud.z );
+  #endif
+  // Vary transmission through continuous cloud. Soft limits retain texture
+  // even at the brightest and darkest parts of the moving layer.
+  float density = field.x;
+  float depth = 0.5 * density * inversesqrt( 1.0 + density * density );
+  float edge = clamp( field.y, -0.14, 0.20 );
+  return sky + kmDayTint.w * ( 1.0 - air ) * kmDayContrast * ( edge - depth );
+}
+vec3 kmSkyTint( vec3 c ) {
+  if ( kmTintA.x < 0.5 ) return c;
+  vec3 day = vec3( 0.0 );
+  if ( kmTintN.x < 1.0 ) {
+    if ( kmTintN.z < 1.0 ) {
+      day = kmSkyGrade( c );
+      #ifdef KM_SKY_STARS
+        day = skyAfterglow( day );
+      #endif
+    }
+    if ( kmTintN.z > 0.0 ) {
+      day = mix( day, kmDaySky( c, normalize( vSkyW - cameraPosition ) ), kmTintN.z );
+    }
+  }
+  if ( kmTintN.x <= 0.0 ) return day;
+  vec3 d = normalize( vSkyW - cameraPosition );
+  float h = max( d.y, 0.0 );
+  // Shorter scale height for warm light scattered just above the valley.
+  float air = exp( -8.9 * h );
+  float city = exp( -19.0 * h ) * ( 1.0 + 0.27 * sin( 11.0 * d.x ) );
+  float moon = pow( max( dot( d, uSkyMoon ), 0.0 ), 10.0 );
+  vec3 clear = vec3( ${NIGHT.zenith} ) + air * vec3( ${NIGHT.air} )
+             + city * vec3( ${NIGHT.city} ) + moon * vec3( ${NIGHT.moon} );
+  #ifndef KM_SKY_STARS
+    // Static sky: use the baked luminance to approximate thin cloud cover.
+    float ratio = dot( c, vec3( 0.2126, 0.7152, 0.0722 ) ) * kmTintN.y;
+    vec2 kmSkyCloud = vec2( 0.65 * smoothstep( 0.65, 1.6, ratio ), 0.0 );
+    vec3 kmSkyStars = vec3( 0.0 );
+  #endif
+  // Shield the deep sky under dense banks. Thin edges scatter the off-camera
+  // moonlight while the base of the cloud picks up light from the valley.
+  float rim = smoothstep( -0.065, 0.145, kmSkyCloud.y );
+  vec3 cloud = 0.30 * clear + vec3( 0.0016, 0.0024, 0.0040 )
+             + vec3( 0.012, 0.018, 0.027 ) * rim * ( 0.75 + moon )
+             + vec3( 0.025, 0.016, 0.009 ) * city;
+  // At grazing elevations the distant cloud deck disappears into haze.
+  // Keep the stars' full occlusion behind the haze and the clouds.
+  float contrast = smoothstep( 0.068, 0.175, h );
+  vec3 night = mix( clear, cloud, kmSkyCloud.x * contrast ) + kmSkyStars;
+  float daylight = 1.0 - kmTintN.x;
+  return mix( night, day, daylight * daylight );
 }
 `;
 
@@ -102,9 +224,37 @@ export function hueChroma(rgb) {
   return { hue: ((Math.atan2(b, a) / DEG) % 360 + 360) % 360, chroma: Math.hypot(a, b) };
 }
 
-/** The grade of one linear colour (the twin of kmSkyTint). `p`: tint parameters (see makeParams). */
-export function gradeLinear(c, p) {
+/**
+ * Mean atmosphere at the given elevation in degrees. Pass 0 for the
+ * brightness-preserving palette grade used on UI elements and light probes.
+ */
+export function gradeLinear(c, p, atmosphere = 1, elevation = 11) {
   if (!p || !p.on) return c.slice();
+  const o = gradeColor(c, p);
+  const n = (p.night ?? 0) * atmosphere;
+  const amount = dayShare(p) * atmosphere;
+  if (!(n > 0 || amount > 0)) return o;
+  const h = Math.max(Math.sin(elevation * DEG), 0);
+  if (amount > 0) {
+    const haze = Math.exp(-6.5 * h);
+    const { top, horizon, clouds } = dayPalette(p);
+    const sun = Math.max(0, h * CLEAR_DIRECTION.y - Math.cos(elevation * DEG) * CLEAR_DIRECTION.z);
+    const glow = (1 - clouds) * (1 - haze) * sun ** 8;
+    for (let i = 0; i < 3; i++) {
+      const sky = top[i] + haze * (horizon[i] - top[i]) + DAY.glow[i] * glow;
+      o[i] += amount * (sky - o[i]);
+    }
+  }
+  if (!(n > 0)) return o;
+  const air = Math.exp(-8.9 * h), city = Math.exp(-19 * h);
+  const moon = Math.max(h * MOON_DIRECTION.y - Math.cos(elevation * DEG) * MOON_DIRECTION.z, 0) ** 10;
+  const day = daylight(n);
+  return o.map((v, i) => day * v + (1 - day) *
+    (NIGHT.zenith[i] + air * NIGHT.air[i] + city * NIGHT.city[i] + moon * NIGHT.moon[i]));
+}
+
+/** The hue and chroma grade alone (kmSkyGrade): luminance kept. */
+function gradeColor(c, p) {
   const q = c.map((x) => Math.max(0, x));
   const Y = luminance(q);
   if (Y <= 1e-7) return c.slice();
@@ -137,7 +287,7 @@ export const SKY_TINT_PRESETS = [
   { id: 'lavender', name: 'Lavender', hue: 305, keep: 0.55, chroma: 0.8 },
   { id: 'twilight', name: 'Twilight blue', hue: 262, keep: 0.5, chroma: 0.85 },
   { id: 'peach', name: 'Peach', hue: 50, keep: 0.55, chroma: 0.85 },
-  { id: 'golden', name: 'Golden hour', hue: 74, keep: 0.5, chroma: 1.0 },
+  { id: 'golden', name: 'Golden hour', hue: 57, keep: 0.73, chroma: 0.94, sunset: 1 },
   { id: 'coral', name: 'Coral', hue: 26, keep: 0.6, chroma: 1.05 },
   { id: 'aurora', name: 'Aurora teal', hue: 192, keep: 0.45, chroma: 0.75 },
 ];
@@ -146,68 +296,137 @@ export const SKY_TINT_PRESETS = [
 export const CUSTOM = { keep: 0.55, chromaMin: 0.15, chromaMax: 1.5, greyChroma: 0.02 };
 // A fallback anchor (the pink sky's mean colour at the photo framing, linear) for a sky texture that cannot be read.
 const ANCHOR_FALLBACK = [0.594, 0.234, 0.366];
+const REF_Y_FALLBACK = LUM[0] * ANCHOR_FALLBACK[0] + LUM[1] * ANCHOR_FALLBACK[1] + LUM[2] * ANCHOR_FALLBACK[2];
+const refYOf = (anchor) => (anchor?.rgb ? luminance(anchor.rgb) : REF_Y_FALLBACK);
 
 /** The identity parameters for an anchor (the grade is off). */
 export function identityParams(anchor) {
-  return { on: false, anchor: anchor.hue, hue: anchor.hue, keep: 1, chroma: 1, id: 'original' };
+  return { on: false, anchor: anchor.hue, hue: anchor.hue, keep: 1, chroma: 1, night: 0, refY: refYOf(anchor), id: 'original' };
+}
+
+// A Day color is independent of both the weather and the time of day.
+// Use the sunset palette's graded anchor for a preset. Compress custom RGB
+// into a daylight range with room for the cloud highlights and shadows.
+function dayParams(weather, color, anchor) {
+  if (weather !== 'clear' && weather !== 'cloudy') return null;
+  const p = { ...identityParams(anchor), on: true, id: 'day', weather, dayColor: null, chroma: 0,
+    sunset: 0, clear: +(weather === 'clear'), overcast: +(weather === 'cloudy') };
+  if (color == null) return p;
+  if (typeof color !== 'string') return null;
+  const id = color.trim().toLowerCase();
+  const preset = SKY_TINT_PRESETS.find(item => item.id === id);
+  const hex = parseHex(id);
+  if (!preset && !hex) return null;
+  const tint = makeParams(preset ?? id, anchor);
+  const rgb = hex ? hex.map(srgbToLinear) : gradeLinear(anchor.rgb, tint, 0);
+  const y = luminance(rgb);
+  const [dayR, dayG, dayB] = hex ? rgb.map(v => 0.042 + 0.68 * v + 0.12 * y) : rgb;
+  return { ...p, dayColor: tint.id, hue: tint.hue, keep: tint.keep, chroma: tint.chroma,
+    dayMix: 1, dayR, dayG, dayB };
 }
 
 /**
  * Tint parameters for a preset id, a preset object or a colour ('#b9a3e3', 'b9a3e3', '#abc'); null when not understood.
- * Only the colour's hue and chroma count: its lightness is ignored (the sky keeps its brightness).
+ * The colour's hue and chroma set the sky's; its lightness only counts when dark (NIGHT.from and below): then the sky
+ * darkens toward a moonlit sky (`night`), with black giving full night.
  */
 export function makeParams(spec, anchor) {
   if (spec && typeof spec === 'object' && !Array.isArray(spec)) {
+    if (spec.weather != null) return dayParams(spec.weather, spec.color ?? spec.dayColor, anchor);
     if (spec.identity) return identityParams(anchor);
     if (Number.isFinite(spec.hue)) {
-      return { on: true, anchor: anchor.hue, hue: ((spec.hue % 360) + 360) % 360, keep: clamp01(spec.keep ?? CUSTOM.keep), chroma: Math.max(0, spec.chroma ?? 1), id: spec.id ?? null };
+      return { on: true, anchor: anchor.hue, hue: ((spec.hue % 360) + 360) % 360, keep: clamp01(spec.keep ?? CUSTOM.keep), chroma: Math.max(0, spec.chroma ?? 1), night: clamp01(spec.night ?? 0), sunset: clamp01(spec.sunset ?? 0), refY: refYOf(anchor), id: spec.id ?? null };
     }
     return null;
   }
   if (typeof spec !== 'string') return null;
   const s = spec.trim().toLowerCase();
+  if (s === 'day' || s === 'cloudy' || s === 'clear') return dayParams(s === 'day' ? 'cloudy' : s, null, anchor);
   const preset = SKY_TINT_PRESETS.find((x) => x.id === s);
   if (preset) return makeParams(preset, anchor);
-  const rgb = parseHex(s);
+  const rgb = parseHex(s === 'black' || s === 'night' ? '#000' : s);
   if (!rgb) return null;
-  const { hue, chroma } = hueChroma(rgb.map(srgbToLinear));
+  const lin = rgb.map(srgbToLinear);
+  const { hue, chroma } = hueChroma(lin);
   const ratio = anchor.chroma > 1e-4 ? chroma / anchor.chroma : 1;
+  const night = nightOf(oklab(lin)[0]);
+  const base = { on: true, anchor: anchor.hue, night, refY: refYOf(anchor), id: `#${toHex(rgb.map((x) => x * 255))}` };
   if (chroma < CUSTOM.greyChroma) {
-    // no usable hue (grey, white, black): keep the sky's hue, take the colour's (low) saturation
-    return { on: true, anchor: anchor.hue, hue: anchor.hue, keep: 1, chroma: Math.max(CUSTOM.chromaMin, Math.min(1, ratio)), id: `#${toHex(rgb.map((x) => x * 255))}` };
+    // no usable hue (grey, white, black): keep the sky's hue, take the colour's (low) saturation; a dark grey goes on down
+    // to none as the moonlit atmosphere takes over.
+    return { ...base, hue: anchor.hue, keep: 1, chroma: Math.max(CUSTOM.chromaMin * (1 - night), Math.min(1, ratio)) };
   }
-  return { on: true, anchor: anchor.hue, hue, keep: CUSTOM.keep, chroma: Math.min(CUSTOM.chromaMax, Math.max(CUSTOM.chromaMin, ratio)), id: `#${toHex(rgb.map((x) => x * 255))}` };
+  return { ...base, hue, keep: CUSTOM.keep, chroma: Math.min(CUSTOM.chromaMax, Math.max(CUSTOM.chromaMin, ratio)) };
 }
 
-/** Parameters between a and b (t 0..1): the target hue along the shorter arc, keep and chroma linearly. */
+/** The night (0..1) of a picked colour's OKLab lightness L: none above NIGHT.from, full at NIGHT.full and below. */
+export function nightOf(L) {
+  const t = Math.min(1, Math.max(0, (NIGHT.from - L) / (NIGHT.from - NIGHT.full)));
+  return t * t * (3 - 2 * t);
+}
+
+/**
+ * How pale (washed out toward white / grey) the sky of parameters `p` is, 0..1: 1 for a grey or white pick (chroma at the
+ * custom minimum), 0 from about half the sky's own chroma up (every preset, the original), and 0 at night.
+ */
+export function skyPaleness(p) {
+  if (!p?.on) return 0;
+  const t = Math.min(1, Math.max(0, (p.chroma - CUSTOM.chromaMin) / (0.55 - CUSTOM.chromaMin)));
+  return (1 - t * t * (3 - 2 * t)) * (1 - Math.min(1, Math.max(0, p.night ?? 0)));
+}
+
+// One list for interpolation, comparison and the spring. All optional
+// linear channels are zero outside their own time of day.
+const CHANNELS = ['keep', 'chroma', 'night', 'sunset', 'overcast', 'clear', 'dayMix', 'dayR', 'dayG', 'dayB'];
+function transitionParams(target, hue) {
+  const p = { on: true, anchor: target.anchor, id: target.id, refY: target.refY, hue: ((hue % 360) + 360) % 360 };
+  if (target.weather) { p.weather = target.weather; p.dayColor = target.dayColor; }
+  return p;
+}
+
+/** Parameters between a and b (t 0..1): the target hue along the shorter arc, other channels linearly. */
 export function lerpParams(a, b, t) {
   if (t <= 0) return { ...a };
   if (t >= 1) return { ...b };
   let dh = (b.hue - a.hue) % 360;
   if (dh > 180) dh -= 360; else if (dh < -180) dh += 360;
-  return {
-    on: a.on || b.on, anchor: b.anchor, id: b.id,
-    hue: (((a.hue + dh * t) % 360) + 360) % 360,
-    keep: a.keep + (b.keep - a.keep) * t,
-    chroma: a.chroma + (b.chroma - a.chroma) * t,
-  };
+  const p = transitionParams(b, a.hue + dh * t);
+  p.on = a.on || b.on;
+  for (const key of CHANNELS) p[key] = (a[key] ?? 0) + ((b[key] ?? 0) - (a[key] ?? 0)) * t;
+  return p;
 }
 
 /** Do two parameter sets give the same picture? */
 export function sameParams(a, b) {
   if (!a || !b) return a === b;
   if (!a.on && !b.on) return true;
-  return a.on === b.on && Math.abs(a.hue - b.hue) < 1e-4 && Math.abs(a.keep - b.keep) < 1e-5 && Math.abs(a.chroma - b.chroma) < 1e-5;
+  return a.on === b.on && Math.abs(a.hue - b.hue) < 1e-4
+    && CHANNELS.every(key => Math.abs((a[key] ?? 0) - (b[key] ?? 0)) < 1e-5);
 }
 
 /** The uniforms kmSkyTint reads (one object per material family; write with writeTintUniforms). */
 export function makeTintUniforms() {
-  return { kmTintA: { value: new THREE.Vector4(0, 0, 0, 1) }, kmTintC: { value: 1 } };
+  return {
+    kmTintA: { value: new THREE.Vector4(0, 0, 0, 1) }, kmTintC: { value: 1 },
+    kmTintN: { value: new THREE.Vector3(0, 1 / REF_Y_FALLBACK, 0) },
+    kmDayTint: { value: new THREE.Vector4(1, 1, 1, 0) },
+    kmDayTop: { value: new THREE.Vector3() }, kmDayHorizon: { value: new THREE.Vector3() },
+    kmDayContrast: { value: new THREE.Vector3() },
+  };
 }
 
 export function writeTintUniforms(u, p) {
   u.kmTintA.value.set(p?.on ? 1 : 0, (p?.anchor ?? 0) * DEG, (p?.hue ?? 0) * DEG, p?.keep ?? 1);
   u.kmTintC.value = p?.chroma ?? 1;
+  const day = p?.on ? dayShare(p) : 0;
+  u.kmTintN.value.set(p?.on ? clamp01(p.night ?? 0) : 0, 1 / Math.max(p?.refY ?? REF_Y_FALLBACK, 1e-4), day);
+  if (day > 0) {
+    const { top, horizon, contrast, clouds } = dayPalette(p);
+    u.kmDayTint.value.set(...dayLightTint(p), clouds);
+    u.kmDayTop.value.fromArray(top);
+    u.kmDayHorizon.value.fromArray(horizon);
+    u.kmDayContrast.value.fromArray(contrast);
+  } else u.kmDayTint.value.set(1, 1, 1, 0);
 }
 
 /**
@@ -226,11 +445,18 @@ export function patchSkyMaterial(mat, uniforms) {
       console.warn('sky tint: the sky material has no opaque_fragment chunk: the sky keeps its colour');
       return;
     }
+    // A static sky needs the same ray as the animated sky for the horizon.
+    if (!shader.fragmentShader.includes('#define KM_SKY_STARS')) {
+      shader.uniforms.uSkyMoon = { value: MOON_DIRECTION };
+      shader.vertexShader = shader.vertexShader
+        .replace('#include <common>', '#include <common>\nvarying vec3 vSkyW;')
+        .replace('#include <project_vertex>', '#include <project_vertex>\nvSkyW = ( modelMatrix * vec4( transformed, 1.0 ) ).xyz;');
+    }
     shader.fragmentShader = shader.fragmentShader
-      .replace('#include <common>', `#include <common>\n${TINT_GLSL}`)
+      .replace('#include <fog_pars_fragment>', `#include <fog_pars_fragment>\n${TINT_GLSL}`)
       .replace('#include <opaque_fragment>', 'outgoingLight = kmSkyTint( outgoingLight );\n#include <opaque_fragment>');
   };
-  mat.customProgramCacheKey = () => `${ownKey ? prevKey.call(mat) : 'kmSky'}|kmSkyTint1`;
+  mat.customProgramCacheKey = () => `${ownKey ? prevKey.call(mat) : 'kmSky'}|kmSkyTint5`;
   mat.needsUpdate = true;
 }
 
@@ -306,6 +532,11 @@ export const LIGHT = {
   maxChroma: 0.07,                               // the tint's chroma at most (OKLab), before the hue weight
   refKyle: [0.533, 0.165, 0.120],                // linear: the cheeks under the untinted light (sRGB 193 113 98)
   refScene: [0.074, 0.045, 0.033],               // linear: the straw field (sRGB 77 60 51)
+  // The portrait has a separate fill. Scene intensity also falls with the sky.
+  nightKyle: [0.283, 0.505, 0.665],
+  nightScene: [0.47, 0.82, 1.35],
+  dayKyle: [0.86, 1.16, 1.30],
+  dayScene: [0.96, 1.0, 1.04],
 };
 
 /**
@@ -315,14 +546,16 @@ export const LIGHT = {
 export function lightTint(anchor, p, strength = 1, ref = LIGHT.refKyle) {
   if (!p?.on || !(strength > 0)) return [1, 1, 1];
   const [, a0, b0] = oklab(anchor.rgb);
-  const [, a1, b1] = oklab(gradeLinear(anchor.rgb, p).map((x) => Math.max(0, x)));
+  const [, a1, b1] = oklab(gradeLinear(anchor.rgb, p, 0).map((x) => Math.max(0, x)));   // its hue: without the night grade
   const moved = Math.hypot(a1 - a0, b1 - b0), c1 = Math.hypot(a1, b1);
   const h = Math.atan2(b1, a1);
   // the cap grows with strength above 1 (else ?tintkyle= 1.5-2 changed nothing for the capped looks); a sky that kept its hue
   // (a grey, washed-out or more vivid pink pick) gives no tint: the hue gate reaches 1 at 25 deg (every preset is 34+ away)
   const hueMoved = Math.abs((((h / DEG - anchor.hue) % 360) + 540) % 360 - 180);
   const gate = Math.min(1, hueMoved / 25) ** 2 * (3 - 2 * Math.min(1, hueMoved / 25));
-  const c = Math.min(LIGHT.maxChroma * Math.max(1, strength), LIGHT.k * strength * Math.min(moved, c1)) * hueWeight(h / DEG) * gate;
+  // Fade out the picker's hue as moonlight takes over, including near-black colours.
+  const day = 1 - Math.min(1, Math.max(0, p.night ?? 0));
+  const c = Math.min(LIGHT.maxChroma * Math.max(1, strength), LIGHT.k * strength * Math.min(moved, c1)) * hueWeight(h / DEG) * gate * day;
   if (!(c > 1e-5)) return [1, 1, 1];
   const t = oklabToLinear([1, c * Math.cos(h), c * Math.sin(h)]).map((x) => Math.max(x, 1e-4));
   const s = luminance(ref) / Math.max(luminance(ref.map((x, i) => x * t[i])), 1e-6);
@@ -337,24 +570,27 @@ export function hueWeight(hDeg) {
 
 /** CSS colours of a parameter set: the graded sky bands (low, mid, top) as sRGB hex. */
 export function swatchColors(anchor, p) {
-  return anchor.bands.map((b) => `#${toHex(gradeLinear(b, p).map((x) => Math.round(Math.min(1, Math.max(0, linearToSrgb(x))) * 255)))}`);
+  const elevation = [5, 11, 18];
+  return anchor.bands.map((b, i) => `#${toHex(gradeLinear(b, p, 1, elevation[i]).map((x) => Math.round(Math.min(1, Math.max(0, linearToSrgb(x))) * 255)))}`);
 }
 
-/** An sRGB colour (0-255) through the sky's grade `p`, as sRGB 0-255 (unrounded): page colours that follow the sky. */
+/** An sRGB colour (0-255) through the sky's hue and chroma grade `p` (not its night), as sRGB 0-255 (unrounded): page colours that follow the sky. */
 export function gradeSrgb(rgb255, p) {
   if (!p?.on) return rgb255.slice();
-  return gradeLinear(rgb255.map((v) => srgbToLinear(v / 255)), p).map((x) => Math.min(1, Math.max(0, linearToSrgb(x))) * 255);
+  // the page's colours take the sky's hue only: a night sky must not turn the menu's light text dark
+  return gradeLinear(rgb255.map((v) => srgbToLinear(v / 255)), p, 0).map((x) => Math.min(1, Math.max(0, linearToSrgb(x))) * 255);
 }
 
 /**
  * One light that follows the sky: its untinted light was made at the probe gain `mult` (`original`: { texture, scale }, kept
  * and restored as it was at the identity, never disposed); `build(mult)` renders the probe at another gain (a PMREM render
- * target), `apply(texture, scale)` puts a light in. A tinted light is the probe at mult x lightTint: rebuilt when the tint
- * changes, swapped in at once, the previous rebuild disposed after the swap. step() returns true when it changed the light.
+ * target), `apply(texture, scale)` puts a light in. Where the shader has a gain uniform, apply it after sampling
+ * the filtered map. Filtering is linear, so changing the tint needs no extra render targets.
  */
 export class LightSlot {
-  constructor({ name, build, apply, mult = [1, 1, 1], original, ref = LIGHT.refKyle, strength = 1 }) {
-    Object.assign(this, { name, build, apply, mult, original, ref, strength });
+  constructor({ name, build, apply, mult = [1, 1, 1], original, ref = LIGHT.refKyle, strength = 1,
+    sunsetStrength = 1, dayStrength = 0.115, gain, nightBalance = [1, 1, 1], dayBalance = [1, 1, 1] }) {
+    Object.assign(this, { name, build, apply, mult, original, ref, strength, sunsetStrength, dayStrength, gain, nightBalance, dayBalance });
     this.tint = [1, 1, 1];      // the tint of the light in use
     this.owned = null;          // the render target in use that this slot built
     this.stats = { rebuilds: 0, tint: [1, 1, 1] };
@@ -364,11 +600,31 @@ export class LightSlot {
   reset(original, mult = this.mult) {
     this.release();
     Object.assign(this, { original, mult, tint: [1, 1, 1] });
+    this.gain?.value.setScalar(1);
   }
 
   /** Bring the light to the sky's parameters `p`. */
   step(anchor, p) {
-    const t = lightTint(anchor, p, this.strength, this.ref);
+    const strength = this.strength * (1 + (this.sunsetStrength - 1) * (p.sunset ?? 0));
+    const amount = dayShare(p);
+    const t = amount === 1 ? [1, 1, 1] : lightTint(anchor, p, strength, this.ref);
+    if (amount > 0) {
+      const tint = dayLightTint(p);
+      // Keep the face neutral enough to preserve the photographed skin.
+      const weight = this.dayStrength * strength;
+      for (let i = 0; i < 3; i++) {
+        const gain = this.dayBalance[i] * (1 + (tint[i] - 1) * weight);
+        t[i] = t[i] * (1 - amount) + gain * amount;
+      }
+    }
+    if (this.gain) {
+      const day = daylight(p.night ?? 0);
+      const color = t.map((c, i) => day * c + (1 - day) * this.nightBalance[i]);
+      this.gain.value.fromArray(color);
+      const changed = color.some((c, i) => this.tint[i] !== c);
+      this.stats.tint = this.tint = color;
+      return changed;
+    }
     if (t.every((x) => x === 1)) {                     // the identity: the original light, as it was (checked first: a
       const restore = this.owned !== null || this.tint.some((x) => x !== 1);   // rebuild a hair away from it must not stay)
       if (restore) { this.apply(this.original.texture, this.original.scale); this.release(); }
@@ -398,8 +654,7 @@ export class LightSlot {
  * The sky colour state: the current parameters follow the target through a critically damped spring per parameter (target
  * hue along the shorter arc, keep, chroma): a pick starts gently, ~99 % there after `duration` s, and a new target while
  * moving (dragging the custom colour) keeps the velocity instead of restarting from rest. Written each update to the visible
- * sky (`applySky`). The lights (LightSlot) follow: while moving, one slot is rebuilt per update in turn (each light then
- * changes every other frame: half the PMREM work), all of them once it is still. update(dt) once per frame.
+ * sky (`applySky`) and to both light gains. Unpatched materials fall back to one probe rebuild per frame.
  */
 const SPRING_RATE = 6.6;          // omega x duration: (1 + 6.6) e^-6.6 = 1 % of the way left at `duration`
 const REST = { hue: 0.05, val: 1e-4, vHue: 0.5, vVal: 1e-3 };   // close enough to snap to the target (deg, -, deg/s, 1/s)
@@ -412,7 +667,7 @@ export class SkyTint {
     this.identity = identityParams(anchor);
     this.current = { ...this.identity };
     this.target = { ...this.identity };
-    this.vel = [0, 0, 0];         // d/dt of (hue deg, keep, chroma)
+    this.vel = new Array(1 + CHANNELS.length).fill(0); // hue followed by linear channels
     this.omega = SPRING_RATE / duration;
     this.moving = false;
     this.turn = 0;
@@ -448,7 +703,7 @@ export class SkyTint {
   /** Straight to the target: the sky and every light. */
   snap() {
     this.current = { ...this.target };
-    this.vel = [0, 0, 0];
+    this.vel.fill(0);
     this.moving = false;
     this.applySky(this.current);
     this.relight();
@@ -457,26 +712,28 @@ export class SkyTint {
   update(dt) {
     if (!this.moving || !(dt > 0)) return;
     const c = this.current, g = this.target, w = this.omega, ex = Math.exp(-w * dt);
-    const e = [((c.hue - g.hue) % 360 + 540) % 360 - 180, c.keep - g.keep, c.chroma - g.chroma];
-    for (let i = 0; i < 3; i++) {           // exact step of x'' = -2w x' - w^2 (x - target) for a fixed target
+    const e = [((c.hue - g.hue) % 360 + 540) % 360 - 180];
+    for (const key of CHANNELS) e.push((c[key] ?? 0) - (g[key] ?? 0));
+    for (let i = 0; i < e.length; i++) {           // exact step of x'' = -2w x' - w^2 (x - target) for a fixed target
       const k = (this.vel[i] + w * e[i]) * dt;
       e[i] = (e[i] + k) * ex;
       this.vel[i] = (this.vel[i] - w * k) * ex;
     }
-    if (Math.abs(e[0]) < REST.hue && Math.abs(e[1]) < REST.val && Math.abs(e[2]) < REST.val
-      && Math.abs(this.vel[0]) < REST.vHue && Math.abs(this.vel[1]) < REST.vVal && Math.abs(this.vel[2]) < REST.vVal) {
+    if (e.every((v, i) => Math.abs(v) < (i ? REST.val : REST.hue) && Math.abs(this.vel[i]) < (i ? REST.vVal : REST.vHue))) {
       this.snap();
       return;
     }
-    this.current = {
-      on: true, anchor: g.anchor, id: g.id,
-      hue: ((g.hue + e[0]) % 360 + 360) % 360, keep: g.keep + e[1], chroma: Math.max(0, g.chroma + e[2]),
-    };
+    this.current = transitionParams(g, g.hue + e[0]);
+    for (let i = 0; i < CHANNELS.length; i++) {
+      const key = CHANNELS[i], value = (g[key] ?? 0) + e[i + 1];
+      this.current[key] = key === 'chroma' ? Math.max(0, value) : clamp01(value);
+    }
     this.applySky(this.current);
     const n = this.slots.length;
-    for (let j = 0; j < n; j++) {            // the next slot in turn that needs a change
+    for (const slot of this.slots) if (slot.gain) slot.step(this.anchor, this.current);
+    for (let j = 0; j < n; j++) {
       const s = this.slots[this.turn++ % n];
-      if (s.step(this.anchor, this.current)) break;
+      if (!s.gain && s.step(this.anchor, this.current)) break;
     }
   }
 
