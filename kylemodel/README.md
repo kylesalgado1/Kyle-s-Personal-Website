@@ -30,7 +30,7 @@ npm test                    # GLB contract tests (< 1 s)
 
 | URL | What it shows |
 | --- | --- |
-| `/kylemodel/web/` | Saved Sunset color or Golden hour on the first visit, with the photo camera, idle animation and pointer look-around |
+| `/kylemodel/web/` | Saved Sunset color or Sunset pink on the first visit, with the photo camera, idle animation and pointer look-around |
 | `?skytint=original`, `?skytint=golden` | Start with Sunset pink or Golden hour. The sky picker also accepts custom colors. |
 | `?skytint=day`, `?skytint=cloudy` | Start in Day with full cloud cover. |
 | `?skytint=clear` | Start in Day with a clear sky. |
@@ -58,8 +58,8 @@ While `kylemodel.glb` is missing, the live view shows `web/placeholder.glb` (a m
 
 ## Day, Sunset and Night
 
-Sunset starts at Golden hour. Picking a different preset or a custom color updates the Sunset button
-and saves that choice in this browser. Its reset arrow restores Golden hour and clears the saved
+Sunset starts with Sunset pink, the top-left swatch. Picking a different preset or a custom color updates
+the Sunset button and saves that choice in this browser. Its reset arrow restores Sunset pink and clears the saved
 color. A `?skytint` link overrides the opening view without saving a new preference.
 
 Select Day in the sky picker, then Clear or Cloudy. Both accept all

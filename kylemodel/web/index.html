@@ -18,19 +18,21 @@
       if (!q.has('noenv') && (tint === 'day' || tint === 'cloudy' || tint === 'clear')) {
         document.documentElement.classList.add('kl-day');
         if (tint === 'clear') document.documentElement.classList.add('kl-clear');
-      } else if (!q.has('noenv') && !q.has('noreal') && (!q.has('skytint') || tint === 'golden')) {
-        document.documentElement.classList.add('kl-golden');
-        // Use the saved Sunset swatch for the first paint. Explicit links keep their own sky.
-        if (!off && !q.has('skytint')) {
+      } else if (!q.has('noenv') && !q.has('noreal')) {
+        // The base gradient is Sunset pink. Explicit links take priority over saved swatches.
+        if (tint === 'golden') {
+          document.documentElement.classList.add('kl-golden');
+        } else if (!off && !q.has('skytint')) {
           try {
             var saved = JSON.parse(localStorage.getItem('kyle.sky.sunset'));
-            var bands = saved && saved.bands;
+            var bands = saved && saved.color !== 'original' && saved.bands;
             if (Array.isArray(bands) && bands.length === 3 && bands.every(function (c) {
               return typeof c === 'string' && /^#[0-9a-f]{6}$/i.test(c);
             })) {
+              document.documentElement.classList.add('kl-golden');
               document.documentElement.style.setProperty('--kl-sunset', bands[2] + ', ' + bands[1] + ' 25%, ' + bands[0] + ' 54%');
             }
-          } catch (e) { /* Fall back to Golden hour without browser storage. */ }
+          } catch (e) { /* Keep Sunset pink without browser storage. */ }
         }
       }
     })();

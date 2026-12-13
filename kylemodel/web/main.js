@@ -944,14 +944,14 @@ async function setupSkyTint() {
     t.tint.relight();
   }
   t.tint.addLight(new LightSlot({
-    // Keep the calibrated portrait light at the opening sunset. Other picker
+    // Keep the calibrated portrait light at Golden hour. Other picker
     // choices still ease in their own tint, including custom colours.
     name: 'kyle', strength: SKY_TINT_LIGHT.subject, sunsetStrength: params.has('tintkyle') ? 1 : 0,
     gain: portraitGain, nightBalance: LIGHT.nightKyle, dayBalance: LIGHT.dayKyle,
   }));
   envInfo.skyTint = { anchor: { hue: +t.anchor.hue.toFixed(1), chroma: +t.anchor.chroma.toFixed(4), measured: t.anchor.measured }, light: SKY_TINT_LIGHT };
   const sunsetPreference = CAPTURE === null && !INSPECT ? createSunsetPreference() : null;
-  const initial = SKY_TINT_ARG ?? (CAPTURE === null && REAL_ON ? sunsetPreference?.color ?? 'golden' : null);
+  const initial = SKY_TINT_ARG ?? (REAL_ON && sunsetPreference ? sunsetPreference.color : null);
   if (initial !== null && !t.tint.set(initial, { instant: true })) {
     console.warn(`Kyle viewer: ?skytint=${SKY_TINT_ARG} is not a preset or a colour`);
   }

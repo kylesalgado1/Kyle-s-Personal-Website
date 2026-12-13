@@ -11,18 +11,18 @@ function browser() {
   } };
 }
 
-test('Sunset saves presets and custom colors locally, and reset clears the preference', () => {
+test('Sunset defaults to Sunset pink and saves other colors until reset', () => {
   const host = browser();
   const sunset = createSunsetPreference(host);
-  assert.equal(sunset.color, 'golden');
-  for (const color of ['lavender', 'original', '#53b9cd']) {
+  assert.equal(sunset.color, 'original');
+  for (const color of ['lavender', 'golden', '#53b9cd']) {
     sunset.select(color);
     assert.equal(sunset.color, color);
     assert.equal(createSunsetPreference(host).color, color);
   }
-  sunset.select('golden');
+  sunset.select('original');
   assert.equal(host.saved.size, 0);
-  assert.equal(createSunsetPreference(host).color, 'golden');
+  assert.equal(createSunsetPreference(host).color, 'original');
 });
 
 test('other modes and explicit links do not replace the saved Sunset color', () => {
@@ -39,14 +39,15 @@ test('other modes and explicit links do not replace the saved Sunset color', () 
   const [key] = host.saved.keys();
   for (const invalid of ['invalid', 'null', '{"color":"night"}', '{"color":"#000000"}', '{"color":"not-a-preset"}']) {
     host.saved.set(key, invalid);
-    assert.equal(createSunsetPreference(host).color, 'golden');
+    assert.equal(createSunsetPreference(host).color, 'original');
   }
 });
 
 test('blocked storage leaves Sunset selection and reset available in this tab', () => {
   const sunset = createSunsetPreference({ get localStorage() { throw new Error('disabled'); } });
+  assert.equal(sunset.color, 'original');
   sunset.select('#c181b6');
   assert.equal(sunset.color, '#c181b6');
-  sunset.select('golden');
-  assert.equal(sunset.color, 'golden');
+  sunset.select('original');
+  assert.equal(sunset.color, 'original');
 });

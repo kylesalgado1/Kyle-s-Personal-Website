@@ -10,7 +10,7 @@ import { createColorPicker } from './color_picker.js';
 // Spectrum, Sliders); on a touch screen it opens the phone's native one, as before
 const FINE_POINTER = '(hover: hover) and (pointer: fine)';
 
-const DEFAULT_SUNSET = 'golden';
+const DEFAULT_SUNSET = 'original';
 const SUNSET_KEY = 'kyle.sky.sunset';
 const isSunset = id => SKY_TINT_PRESETS.some(p => p.id === id)
   || (typeof id === 'string' && id !== '#000000' && /^#[0-9a-f]{6}$/.test(id));
@@ -88,7 +88,7 @@ const CSS = `
 @media (max-height: 700px) and (max-width: 539.98px) { .km-sky .km-cp { position: fixed; top: 12px; right: 14px; } }
 .km-sky-plus { position: absolute; inset: 0; display: grid; place-items: center; font-size: 18px; font-weight: 300; color: #fff;
   text-shadow: 0 1px 3px rgba(0, 0, 0, .45); pointer-events: none; }
-.km-sky-modes { display: grid; grid-template-columns: 1fr 1.2fr 1fr; gap: 8px; margin-top: 12px; }
+.km-sky-modes { display: grid; grid-template-columns: 1.2fr 1fr 1fr; gap: 8px; margin-top: 12px; }
 .km-sky-modes button, .km-sky-weather button { min-height: 32px; padding: 0; font-weight: 500; cursor: pointer; }
 .km-sky-modes button { border-radius: 11px; background: var(--sky); border: 1px solid rgba(255,255,255,.28); color: #211621; }
 .km-sky-modes .km-sky-night, .km-sky-modes .km-sky-dark { color: #f2f5ff; }
@@ -196,8 +196,8 @@ export function createSkyColorUI({ tint, anchor, presets, sunsetPreference = cre
     group.appendChild(button);
     return button;
   }
-  const day = choice(modes, 'day', 'Day', () => daylight, 'day');
   const sunset = choice(modes, 'sunset', 'Sunset', () => sunsetPreference.color);
+  const day = choice(modes, 'day', 'Day', () => daylight, 'day');
   const night = choice(modes, 'night', 'Night', () => 'night', 'night');
   const clear = choice(weather, 'clear', 'Clear', () => ({ ...daylight, weather: 'clear' }));
   const cloudy = choice(weather, 'cloudy', 'Cloudy', () => ({ ...daylight, weather: 'cloudy' }));
