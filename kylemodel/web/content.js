@@ -69,6 +69,21 @@ export default {
         images: ['content/academic-advisor.webp'],
         links: [{ label: 'Live site', url: 'https://34-217-217-249.sslip.io' }],
       },
+      {
+        title: 'Bowling Simulator with AI Maintenance Assistant',
+        subtitle: 'Lane simulator and repair assistant',
+        dates: 'Nov 2026 – Dec 2026',
+        description: 'A 3D simulator of four bowling lanes with working pinsetters, paired with a RAG assistant that answers repair questions from manuals, live sensor data and machine history.',
+        highlights: [
+          'Developed a RAG assistant that answers repair questions from official manuals, live sensor data and machine history, checking every statement against its source.',
+          'Improved answer accuracy from 59% to 91% on a 120-question AI-graded benchmark, then scored 97% (116 of 119) on new questions.',
+          'Built a 3D simulator of four bowling lanes with working pinsetters, about 1,000 moving physics bodies at 120 updates per second, and 47 simulated machine faults.',
+          'Directed AI coding tools and verified the work with more than 2,200 automated tests.',
+        ],
+        tags: ['Python', 'FastAPI', 'Claude API', 'PostgreSQL', 'pgvector', 'Docker', 'C++', 'Rust', 'Godot', 'Blender', 'Claude Code'],
+        images: ['content/bowling-simulator.webp'],
+        links: [],
+      },
     ],
   },
 
