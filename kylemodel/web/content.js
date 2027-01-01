@@ -40,6 +40,21 @@ export default {
     intro: 'TODO: one-sentence summary of my work.',
     projects: [
       {
+        title: 'Red Static',
+        subtitle: 'Co-op survival horror game on Roblox',
+        dates: 'Dec 2026',
+        description: 'A multiplayer survival horror game for one to four players featuring procedurally generated environments, intelligent enemies and cooperative puzzles. Players must share clues, rescue teammates and escape while avoiding enemies that react to their movements and flashlights.',
+        highlights: [
+          'Built a procedural level generation system featuring 10 environments, 40 puzzle templates and a dynamically generated final labyrinth.',
+          'Developed a 23-state enemy AI system that uses visual detection, sound recognition and graph-based pathfinding to track players through randomized environments.',
+          'Implemented multiplayer networking, persistent player data, in-game purchases and owner-exclusive management tools with server-side validation and duplicate purchase protection.',
+          'Directed AI coding tools and verified functionality through 766 passing unit tests and 15,760 simulated runs, with zero unreachable exits or unsolvable puzzles detected.',
+        ],
+        tags: ['Luau', 'Roblox Studio', 'Python', 'NumPy', 'Bash', 'Rojo', 'Lune', 'Git', 'OpenAI Codex'],
+        images: ['content/red-static-cover.webp', 'content/red-static-gameplay.webp'],
+        links: [{ label: 'Play on Roblox', url: 'https://www.roblox.com/games/85115516903535/Red-Static' }],
+      },
+      {
         title: 'Bowling Simulator with AI Maintenance Assistant',
         subtitle: 'Lane simulator and repair assistant',
         dates: 'Nov 2026 – Dec 2026',
